@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\UnitDimension;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -20,6 +21,7 @@ class Unit extends Model
         'name',
         'abbreviation',
         'description',
+        'dimension',
         'base_unit_id',
         'conversion_factor',
         'is_active',
@@ -31,6 +33,7 @@ class Unit extends Model
     protected function casts(): array
     {
         return [
+            'dimension' => UnitDimension::class,
             'conversion_factor' => 'decimal:6',
             'is_active' => 'boolean',
         ];

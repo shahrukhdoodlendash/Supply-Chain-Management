@@ -24,6 +24,9 @@
                 <x-form-input name="abbreviation" label="Abbreviation" :value="$unit->abbreviation" placeholder="e.g., KG" required maxlength="20" />
             </div>
             <div class="col-md-6">
+                <x-form-select name="dimension" label="Unit Dimension" :options="$dimensions" :value="$unit->dimension?->value ?? $unit->dimension ?? 'count'" required placeholder="" help="Used to filter weight/volume/length units." />
+            </div>
+            <div class="col-md-6">
                 <x-form-select name="base_unit_id" label="Base Unit (Optional)" :options="$baseUnits" :value="$unit->base_unit_id" placeholder="None (Base Unit)" help="Foundation for future unit conversions." />
             </div>
             <div class="col-md-6">

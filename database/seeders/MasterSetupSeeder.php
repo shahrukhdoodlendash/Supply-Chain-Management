@@ -37,17 +37,17 @@ class MasterSetupSeeder extends Seeder
         }
 
         $units = [
-            ['name' => 'Pieces', 'abbreviation' => 'PCS', 'description' => 'Individual discrete items'],
-            ['name' => 'Kilograms', 'abbreviation' => 'KG', 'description' => 'Weight measured in kilograms'],
-            ['name' => 'Grams', 'abbreviation' => 'G', 'description' => 'Weight measured in grams'],
-            ['name' => 'Litres', 'abbreviation' => 'L', 'description' => 'Liquid volume in litres'],
-            ['name' => 'Millilitres', 'abbreviation' => 'ML', 'description' => 'Liquid volume in millilitres'],
-            ['name' => 'Boxes', 'abbreviation' => 'BOX', 'description' => 'Packed boxes'],
-            ['name' => 'Cartons', 'abbreviation' => 'CTN', 'description' => 'Master shipping cartons'],
-            ['name' => 'Packs', 'abbreviation' => 'PK', 'description' => 'Retail or bulk packs'],
-            ['name' => 'Bottles', 'abbreviation' => 'BTL', 'description' => 'Bottled items'],
-            ['name' => 'Metres', 'abbreviation' => 'M', 'description' => 'Length in metres'],
-            ['name' => 'Feet', 'abbreviation' => 'FT', 'description' => 'Length in feet'],
+            ['name' => 'Pieces', 'abbreviation' => 'PCS', 'description' => 'Individual discrete items', 'dimension' => 'count'],
+            ['name' => 'Kilograms', 'abbreviation' => 'KG', 'description' => 'Weight measured in kilograms', 'dimension' => 'mass'],
+            ['name' => 'Grams', 'abbreviation' => 'G', 'description' => 'Weight measured in grams', 'dimension' => 'mass'],
+            ['name' => 'Litres', 'abbreviation' => 'L', 'description' => 'Liquid volume in litres', 'dimension' => 'volume'],
+            ['name' => 'Millilitres', 'abbreviation' => 'ML', 'description' => 'Liquid volume in millilitres', 'dimension' => 'volume'],
+            ['name' => 'Boxes', 'abbreviation' => 'BOX', 'description' => 'Packed boxes', 'dimension' => 'count'],
+            ['name' => 'Cartons', 'abbreviation' => 'CTN', 'description' => 'Master shipping cartons', 'dimension' => 'count'],
+            ['name' => 'Packs', 'abbreviation' => 'PK', 'description' => 'Retail or bulk packs', 'dimension' => 'count'],
+            ['name' => 'Bottles', 'abbreviation' => 'BTL', 'description' => 'Bottled items', 'dimension' => 'count'],
+            ['name' => 'Metres', 'abbreviation' => 'M', 'description' => 'Length in metres', 'dimension' => 'length'],
+            ['name' => 'Feet', 'abbreviation' => 'FT', 'description' => 'Length in feet', 'dimension' => 'length'],
         ];
 
         foreach ($units as $unitData) {

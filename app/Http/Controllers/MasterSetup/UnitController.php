@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\MasterSetup;
 
+use App\Enums\UnitDimension;
 use App\Http\Controllers\Controller;
 use App\Models\Unit;
 use App\Services\ActivityLogger;
@@ -50,8 +51,9 @@ class UnitController extends Controller
         $baseUnits = Unit::query()->active()->orderBy('name')->pluck('name', 'id');
 
         return view('master-setup.units.form', [
-            'unit' => new Unit(['is_active' => true]),
+            'unit' => new Unit(['is_active' => true, 'dimension' => UnitDimension::Count]),
             'baseUnits' => $baseUnits,
+            'dimensions' => UnitDimension::options(),
         ]);
     }
 
@@ -63,6 +65,7 @@ class UnitController extends Controller
             'name' => ['required', 'string', 'max:100'],
             'abbreviation' => ['required', 'string', 'max:20', Rule::unique('units', 'abbreviation')->whereNull('deleted_at')],
             'description' => ['nullable', 'string', 'max:1000'],
+            'dimension' => ['required', Rule::enum(UnitDimension::class)],
             'base_unit_id' => ['nullable', 'exists:units,id'],
             'conversion_factor' => ['nullable', 'numeric', 'gt:0', 'required_with:base_unit_id'],
             'is_active' => ['nullable', 'boolean'],
@@ -96,7 +99,11 @@ class UnitController extends Controller
             ->orderBy('name')
             ->pluck('name', 'id');
 
-        return view('master-setup.units.form', compact('unit', 'baseUnits'));
+        return view('master-setup.units.form', [
+            'unit' => $unit,
+            'baseUnits' => $baseUnits,
+            'dimensions' => UnitDimension::options(),
+        ]);
     }
 
     public function update(Request $request, Unit $unit, ActivityLogger $logger): RedirectResponse
@@ -107,6 +114,7 @@ class UnitController extends Controller
             'name' => ['required', 'string', 'max:100'],
             'abbreviation' => ['required', 'string', 'max:20', Rule::unique('units', 'abbreviation')->ignore($unit->id)->whereNull('deleted_at')],
             'description' => ['nullable', 'string', 'max:1000'],
+            'dimension' => ['required', Rule::enum(UnitDimension::class)],
             'base_unit_id' => ['nullable', 'exists:units,id', Rule::notIn([$unit->id])],
             'conversion_factor' => ['nullable', 'numeric', 'gt:0', 'required_with:base_unit_id'],
             'is_active' => ['nullable', 'boolean'],

@@ -1,6 +1,7 @@
 @php
     $masterOpen = request()->routeIs('currencies.*', 'units.*', 'item-categories.*', 'items.*', 'par-targets.*', 'warehouses.*', 'cities.*');
     $settingsOpen = request()->routeIs('users.*', 'roles.*', 'permissions.*', 'settings.*');
+    $procurementOpen = request()->routeIs('procurement.*');
     $canMaster = auth()->user()->can('currencies.view')
         || auth()->user()->can('units.view')
         || auth()->user()->can('item_categories.view')
@@ -12,6 +13,25 @@
         || auth()->user()->can('roles.view')
         || auth()->user()->can('permissions.view')
         || auth()->user()->can('settings.view');
+    $canProcurement = auth()->user()->can('replenishment.view')
+        || auth()->user()->can('procurement_teams.view')
+        || auth()->user()->can('suppliers.view')
+        || auth()->user()->can('purchase_orders.view');
+    $warehouseOpen = request()->routeIs('warehouse.*');
+    $canWarehouse = auth()->user()->can('grn.view')
+        || auth()->user()->can('qc.view')
+        || auth()->user()->can('qc_templates.manage')
+        || auth()->user()->can('putaway.view')
+        || auth()->user()->can('locations.view')
+        || auth()->user()->can('stock.view')
+        || auth()->user()->can('batches.view')
+        || auth()->user()->can('barcode.manage')
+        || auth()->user()->can('labels.print')
+        || auth()->user()->can('picking.view')
+        || auth()->user()->can('cycle_counts.view')
+        || auth()->user()->can('adjustments.view')
+        || auth()->user()->can('transfers.view')
+        || auth()->user()->can('supplier_returns.view');
     $logoPath = $siteSettings['organization_logo'] ?? null;
 @endphp
 
@@ -72,6 +92,98 @@
             </div>
         @endif
 
+        @if ($canProcurement)
+            <div class="scm-nav-label">Procurement</div>
+            <button
+                class="scm-nav-link"
+                type="button"
+                data-bs-toggle="collapse"
+                data-bs-target="#navProcurement"
+                aria-expanded="{{ $procurementOpen ? 'true' : 'false' }}"
+                aria-controls="navProcurement"
+            >
+                <i class="bi bi-cart3"></i>
+                <span>Procurement</span>
+                <i class="bi bi-chevron-down scm-nav-chevron"></i>
+            </button>
+            <div class="collapse {{ $procurementOpen ? 'show' : '' }}" id="navProcurement">
+                <div class="scm-submenu">
+                    @can('replenishment.view')
+                        <a href="{{ route('procurement.replenishment.index') }}" class="scm-nav-link {{ request()->routeIs('procurement.replenishment.*') ? 'active' : '' }}">Replenishment Suggestions</a>
+                    @endcan
+                    @can('procurement_teams.view')
+                        <a href="{{ route('procurement.procurement-teams.index') }}" class="scm-nav-link {{ request()->routeIs('procurement.procurement-teams.*') ? 'active' : '' }}">Procurement Teams</a>
+                    @endcan
+                    @can('suppliers.view')
+                        <a href="{{ route('procurement.suppliers.index') }}" class="scm-nav-link {{ request()->routeIs('procurement.suppliers.*') ? 'active' : '' }}">Suppliers</a>
+                    @endcan
+                    @can('purchase_orders.view')
+                        <a href="{{ route('procurement.purchase-orders.index') }}" class="scm-nav-link {{ request()->routeIs('procurement.purchase-orders.*') ? 'active' : '' }}">Purchase Orders</a>
+                        <a href="{{ route('procurement.purchase-orders.drafts') }}" class="scm-nav-link {{ request()->routeIs('procurement.purchase-orders.drafts') ? 'active' : '' }}">Draft Purchase Orders</a>
+                    @endcan
+                </div>
+            </div>
+        @endif
+
+        @if ($canWarehouse)
+            <div class="scm-nav-label">Warehouse Operations</div>
+            <button
+                class="scm-nav-link"
+                type="button"
+                data-bs-toggle="collapse"
+                data-bs-target="#navWarehouse"
+                aria-expanded="{{ $warehouseOpen ? 'true' : 'false' }}"
+                aria-controls="navWarehouse"
+            >
+                <i class="bi bi-box-seam"></i>
+                <span>Warehouse Operations</span>
+                <i class="bi bi-chevron-down scm-nav-chevron"></i>
+            </button>
+            <div class="collapse {{ $warehouseOpen ? 'show' : '' }}" id="navWarehouse">
+                <div class="scm-submenu">
+                    @can('grn.view')
+                        <a href="{{ route('warehouse.grn.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.grn.*') ? 'active' : '' }}">GRN / Receiving</a>
+                    @endcan
+                    @can('qc.view')
+                        <a href="{{ route('warehouse.qc.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.qc.*') && ! request()->routeIs('warehouse.qc.templates.*') ? 'active' : '' }}">QC Queue</a>
+                    @endcan
+                    @can('qc_templates.manage')
+                        <a href="{{ route('warehouse.qc.templates.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.qc.templates.*') ? 'active' : '' }}">QC Checklist Templates</a>
+                    @endcan
+                    @can('putaway.view')
+                        <a href="{{ route('warehouse.putaway.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.putaway.*') ? 'active' : '' }}">Putaway</a>
+                    @endcan
+                    @can('locations.view')
+                        <a href="{{ route('warehouse.locations.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.locations.*') ? 'active' : '' }}">Zones, Racks &amp; Bins</a>
+                    @endcan
+                    @can('stock.view')
+                        <a href="{{ route('warehouse.stock.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.stock.*') ? 'active' : '' }}">Stock Overview</a>
+                    @endcan
+                    @can('batches.view')
+                        <a href="{{ route('warehouse.batches.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.batches.*') ? 'active' : '' }}">Batches &amp; Expiry</a>
+                    @endcan
+                    @can('barcode.manage')
+                        <a href="{{ route('warehouse.barcodes.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.barcodes.*') ? 'active' : '' }}">Barcode Links</a>
+                    @endcan
+                    @can('labels.print')
+                        <a href="{{ route('warehouse.labels.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.labels.*') ? 'active' : '' }}">Print Labels</a>
+                    @endcan
+                    @can('picking.view')
+                        <a href="{{ route('warehouse.picking.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.picking.*') ? 'active' : '' }}">Pick Suggestions</a>
+                    @endcan
+                    @canany(['cycle_counts.view', 'adjustments.view'])
+                        <a href="{{ route('warehouse.counts.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.counts.*', 'warehouse.adjustments.*') ? 'active' : '' }}">Cycle Counts &amp; Adjustments</a>
+                    @endcanany
+                    @can('transfers.view')
+                        <a href="{{ route('warehouse.transfers.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.transfers.*') ? 'active' : '' }}">Warehouse Transfers &amp; Markup</a>
+                    @endcan
+                    @can('supplier_returns.view')
+                        <a href="{{ route('warehouse.returns.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.returns.*') ? 'active' : '' }}">Supplier Returns &amp; Replacements</a>
+                    @endcan
+                </div>
+            </div>
+        @endif
+
         @if ($canSettings)
             <div class="scm-nav-label">Administration</div>
             <button
@@ -107,6 +219,6 @@
 
     <div class="px-3 py-2 border-top text-muted small">
         <div class="fw-medium text-dark text-truncate">{{ $siteSettings['system_name'] ?? 'Supply Chain Management' }}</div>
-        <div>Phase 1 &middot; Master Setup</div>
+        <div>Phase 3 &middot; Warehouse Operations</div>
     </div>
 </aside>

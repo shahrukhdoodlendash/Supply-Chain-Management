@@ -46,6 +46,7 @@ app/
 │   ├── Controllers/
 │   │   ├── Auth/             # LoginController
 │   │   ├── MasterSetup/      # Currency, Unit, ItemCategory, Item, ParTarget, Warehouse
+│   │   ├── Procurement/      # ProcurementTeam, Supplier, SupplierAssignment, SupplierItem, Replenishment, PurchaseOrder
 │   │   ├── Settings/         # User, Role, Permission, SiteSetting
 │   │   ├── DashboardController.php
 │   │   └── ProfileController.php
@@ -65,6 +66,7 @@ resources/views/
 ├── dashboard/
 ├── layouts/                  # app.blade.php, guest.blade.php, partials/
 ├── master-setup/
+├── procurement/              # replenishment/, teams/, suppliers/, purchase-orders/
 ├── profile/
 └── settings/
 ```
@@ -144,11 +146,91 @@ resources/views/
 
 ---
 
-## 9. Future Expansion Principles
+## 9. Procurement Module (Phase 2)
+
+Routes live under the `/procurement` prefix and are named `procurement.*` — always use the full `procurement.` prefix in `route()` calls and views.
+
+### Modules
+
+- **Replenishment Suggestions** — `ReplenishmentController`, `ReplenishmentService`, `ReplenishmentSuggestion` model. Suggestions are generated from active `item_par_targets` joined with stock data.
+- **Procurement Teams** — `ProcurementTeamController`, `ProcurementTeam` model. Teams pivot to users (`procurement_team_user`-style member pivot), warehouses, and item categories.
+- **Suppliers** — `SupplierController`, `SupplierAssignmentController`, `SupplierItemController`, `Supplier`/`SupplierWarehouseCategory`/`SupplierItem`/`SupplierItemPriceHistory` models. Supplier profile page uses tabs for assignments, sourced items, and PO history.
+- **Purchase Orders** — `PurchaseOrderController`, `PurchaseOrderService`, `PoNumberGeneratorService`, `PurchaseOrder`/`PurchaseOrderItem` models.
+
+### Replenishment calculation
+
+`App\Services\ReplenishmentService` computes per item+warehouse:
+
+```text
+Available  = OnHand - Reserved
+Projected  = Available + Incoming
+Suggested  = max(0, PAR_Target - Projected)
+```
+
+Stock data comes from the `App\Services\Inventory\StockBalanceProvider` contract. Until real inventory transactions exist, `UnavailableStockBalanceProvider` returns `null` for all quantities — suggestions are then stored with null stock/suggested quantities and **no priority**, visibly distinct from genuine zero stock. Never display fabricated stock numbers. Re-running `refresh()` upserts pending suggestions and never duplicates or resurrects dismissed/converted ones.
+
+Priority (`ReplenishmentPriority`: critical/high/normal/low) derives from projected stock vs `min_quantity`/`reorder_threshold`. Dismiss requires a reason and is recorded, not deleted.
+
+### Purchase order lifecycle
+
+`PurchaseOrderStatus`: `draft` → `submitted` (foundation only — approval/receiving are future phases; do not add fake approval actions). Draft rules:
+
+- Drafts never affect inventory, goods receipts, or incoming stock.
+- Only drafts may be edited or deleted; submitted POs are immutable.
+- All totals are recalculated server-side in `PurchaseOrderService` — never trust client totals.
+- Header + line items are saved inside `DB::transaction()` with `created_by`/`updated_by` maintained.
+- Draft POs can be created from replenishment suggestions (grouped by warehouse+supplier), duplicated, and previewed/printed.
+
+### Supplier relationships
+
+- `supplier_warehouse_categories` defines which suppliers may serve which warehouse/category scopes; duplicates are prevented and inactive suppliers cannot be assigned or used on new POs.
+- `supplier_items` records sourcing (supplier item code, price, MOQ, lead time, preferred flag, effective dates). Price changes archive the old price into `supplier_item_price_history` — never overwrite history.
+- Referenced suppliers cannot be deleted (soft-delete guard via `isReferenced()`-style checks).
+
+### Procurement permissions
+
+Granular `{module}.{action}` permissions seeded in `PermissionAndRoleSeeder` (`replenishment.*`, `procurement_teams.*`, `suppliers.*`, `supplier_assignments.manage`, `supplier_sourcing.manage`, `purchase_orders.*`). Backend enforcement via `can()`/`abort_unless()` is mandatory.
+
+---
+
+## 10. Warehouse Operations Module (Phase 3)
+
+Routes live under the `/warehouse` prefix, named `warehouse.*`. Controllers are in `App\Http\Controllers\WarehouseOps\`; domain logic in `App\Services\` (`ReceivingService`, `QcService`, `PutawayService`, `PickSuggestionService`, `TransferService`, `SupplierReturnService`, `StockLedgerService`).
+
+### Stock ledger — source of truth
+
+`App\Services\StockLedgerService::record(StockMovementType $type, Warehouse|int $warehouse, array $lines, ?Model $reference, ...)` is the **only** sanctioned way to change inventory. It runs in a `DB::transaction`, writes `stock_movements` + `stock_movement_items` (auditable history with morph reference to the originating GRN/QC/putaway/transfer/count/return), and updates the `stock_balances` projection with row locking. `out` lines fail with a `ValidationException` when the bucket is insufficient. Never edit balances or stock tables directly.
+
+Each line targets a quantity **bucket**: `on_hand`, `reserved`, or `qc_hold` (constants `StockLedgerService::BUCKET_*`). Quantities are always positive; `direction` (`in`/`out`) decides the sign. Optional `warehouse_bin_id`, `inventory_batch_id`, `unit_id` give location/batch granularity.
+
+`StockMovementType` values: `goods_receipt`, `qc_acceptance`, `qc_rejection`, `putaway`, `stock_adjustment`, `transfer_out`, `transfer_in`, `supplier_return`, `reservation`, `reservation_release`, `damage`, `expiry`.
+
+`App\Services\Inventory\LedgerStockBalanceProvider` implements the Phase 2 `StockBalanceProvider` contract from the ledger (on-hand/reserved from `stock_balances`; incoming = submitted-PO ordered qty minus GRN-received qty). `UnavailableStockBalanceProvider` remains for tests/fallback.
+
+### Modules
+
+- **Locations** — `WarehouseZone → WarehouseRack → WarehouseBin` hierarchy; codes unique per scope; bins carry type (`BinType`) and capacity; deletion blocked when stock or transactions reference them; inactive locations excluded from operations.
+- **GRN / Receiving** — `ReceivingService` + `GoodsReceipt`/`GoodsReceiptItem`. Only non-draft, non-cancelled POs are receivable; partial receiving supported; over-receipt beyond outstanding qty is rejected. Received qty enters `qc_hold` (or `on_hand` when QC is not required); batches are created at receiving. Statuses: draft → received/partially received/fully received/cancelled.
+- **QC** — `QcService` + checklist templates (`QcChecklistTemplate`/`Item`/`Assignment`, response types pass-fail/yes-no/numeric/text/multiple-choice) and inspections (`QcInspection` + items + immutable response snapshots). Rule: accepted + rejected + quarantined = inspected; inspected ≤ available qc_hold. Accepted moves qc_hold → on_hand-eligible; rejected/quarantined never become available.
+- **Putaway** — `PutawayService`; moves accepted (qc_hold) stock into a bin (qc_hold → on_hand at location); supports splitting across bins; history preserved.
+- **Stock overview / movements** — read-only views over `stock_balances` joined to item/category/warehouse/location/batch; movement history from the ledger.
+- **Batches & expiry** — `InventoryBatch` (mfg/expiry dates, supplier/GRN traceability); configurable expiry alert thresholds; expired stock excluded from pick suggestions; FEFO preferred over FIFO when expiry applies.
+- **Barcodes & labels** — `ItemBarcode` (item/supplier/internal/batch/location types; not assumed globally unique across suppliers) + lookup; printable labels render Code128 client-side via `public/js/scm.js`.
+- **Pick suggestions** — `PickSuggestionService`; FIFO/FEFO/location-priority strategies; excludes expired, quarantined, rejected, and inactive-location stock; suggestions only — no dispatch workflow yet.
+- **Cycle counts & adjustments** — `StockCount`/`StockCountItem` record system vs physical qty; `StockAdjustment` requires a reason and approval before posting a `stock_adjustment` ledger movement; audit history preserved; users may not approve their own adjustments.
+- **Warehouse transfers** — `TransferService` + `WarehouseTransfer`/`Item`. Lifecycle draft → submitted → approved → dispatched → in transit → partially received → received/cancelled. Dispatch reduces source on-hand; receipt adds destination on-hand; partial receipts, shortages, and damage supported; stock is never available at destination before receipt.
+- **Supplier returns & replacements** — `SupplierReturnService` + `SupplierReturn`/`Item`/`SupplierReplacement`. Lifecycle draft → submitted → approved → dispatched → completed/rejected/cancelled. Dispatch posts a `supplier_return` movement removing stock; replacements only reference a replacement GRN which flows through normal receiving + QC.
+
+### Warehouse permissions
+
+Granular `{module}.{action}` permissions seeded in `PermissionAndRoleSeeder` covering `grn.*`, `qc.*`, `qc_templates.manage`, `putaway.*`, `locations.*`, `stock.view`, `batches.*`, `barcode.manage`, `labels.print`, `picking.view`, `cycle_counts.*`, `adjustments.approve`, `transfers.*`, `supplier_returns.*`. Warehouse-level scoping is enforced server-side.
+
+---
+
+## 11. Future Expansion Principles
 
 Planned modules (do **not** implement until explicitly requested):
-- Procurement Management, Purchase Requisitions, Purchase Orders, Vendor Management
-- Warehouse Operations, Inventory Management, Goods Receiving, Stock Issuance, Stock Transfers
+- Purchase Requisitions, PO approval workflow, Stock Issuance
 - Branch Operations, Inventory Auditing, Reporting and Analytics
 
 Preserve extensibility via clean foreign keys, `isReferenced()` hooks, `activity_logs`, `settings` key-value storage, and modular controller/view directories.

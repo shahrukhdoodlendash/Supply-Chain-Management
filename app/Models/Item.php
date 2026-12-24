@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use App\Enums\ItemClassification;
+use App\Enums\ItemLifecycleStatus;
+use App\Enums\ItemRole;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -58,6 +60,8 @@ class Item extends Model
     {
         return [
             'classification' => ItemClassification::class,
+            'item_role' => ItemRole::class,
+            'lifecycle_status' => ItemLifecycleStatus::class,
             'parent_unit_factor' => 'decimal:6',
             'pack_break_quantity' => 'decimal:6',
             'pack_size_quantity' => 'decimal:3',

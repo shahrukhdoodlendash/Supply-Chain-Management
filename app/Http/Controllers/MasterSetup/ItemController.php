@@ -3,6 +3,9 @@
 namespace App\Http\Controllers\MasterSetup;
 
 use App\Enums\ItemClassification;
+use App\Enums\ItemLifecycleStatus;
+use App\Enums\ItemRole;
+use App\Enums\UnitDimension;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\ItemCategory;
@@ -87,7 +90,7 @@ class ItemController extends Controller
             'units' => $units->mapWithKeys(fn (Unit $u) => [$u->id => "{$u->name} ({$u->abbreviation})"]),
             'parentItems' => Item::query()->where('item_role', 'parent')->active()->get()->mapWithKeys(fn (Item $i) => [$i->id => "{$i->name} · {$i->sku}"]),
             'stockItems' => Item::query()->whereIn('item_role', ['standalone', 'variant'])->active()->get()->mapWithKeys(fn (Item $i) => [$i->id => "{$i->name} · {$i->sku}"]),
-            'weightUnits' => $units->where('dimension', 'mass')->mapWithKeys(fn (Unit $u) => [$u->id => "{$u->name} ({$u->abbreviation})"]),
+            'weightUnits' => $units->filter(fn (Unit $u) => $u->dimension === UnitDimension::Mass)->mapWithKeys(fn (Unit $u) => [$u->id => "{$u->name} ({$u->abbreviation})"]),
             'classifications' => ItemClassification::options(),
         ]);
     }
@@ -105,7 +108,7 @@ class ItemController extends Controller
             'classification' => ['required', Rule::enum(ItemClassification::class)],
             'barcode' => ['nullable', 'string', 'max:100'],
             'brand' => ['nullable', 'string', 'max:120'],
-            'item_role' => ['nullable', 'in:standalone,parent,variant,packaging'],
+            'item_role' => ['nullable', Rule::enum(ItemRole::class)],
             'parent_item_id' => ['nullable', 'exists:items,id'],
             'parent_unit_factor' => ['nullable', 'numeric', 'min:0.000001'],
             'packaging_content_item_id' => ['nullable', 'exists:items,id'],
@@ -118,7 +121,7 @@ class ItemController extends Controller
             'purchase_unit_id' => ['nullable', 'exists:units,id'],
             'purchase_conversion_factor' => ['nullable', 'numeric', 'min:0.000001'],
             'default_sale_price' => ['nullable', 'numeric', 'min:0'],
-            'lifecycle_status' => ['nullable', 'in:active,inactive,discontinued'],
+            'lifecycle_status' => ['nullable', Rule::enum(ItemLifecycleStatus::class)],
             'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'min_stock_level' => ['required', 'numeric', 'min:0'],
             'reorder_level' => ['required', 'numeric', 'min:0'],
@@ -174,7 +177,7 @@ class ItemController extends Controller
             'units' => $units->mapWithKeys(fn (Unit $u) => [$u->id => "{$u->name} ({$u->abbreviation})"]),
             'parentItems' => Item::query()->where('item_role', 'parent')->whereNot('id', $item->id)->active()->get()->mapWithKeys(fn (Item $i) => [$i->id => "{$i->name} · {$i->sku}"]),
             'stockItems' => Item::query()->whereIn('item_role', ['standalone', 'variant'])->whereNot('id', $item->id)->active()->get()->mapWithKeys(fn (Item $i) => [$i->id => "{$i->name} · {$i->sku}"]),
-            'weightUnits' => $units->where('dimension', 'mass')->mapWithKeys(fn (Unit $u) => [$u->id => "{$u->name} ({$u->abbreviation})"]),
+            'weightUnits' => $units->filter(fn (Unit $u) => $u->dimension === UnitDimension::Mass)->mapWithKeys(fn (Unit $u) => [$u->id => "{$u->name} ({$u->abbreviation})"]),
             'classifications' => ItemClassification::options(),
         ]);
     }
@@ -192,7 +195,7 @@ class ItemController extends Controller
             'classification' => ['required', Rule::enum(ItemClassification::class)],
             'barcode' => ['nullable', 'string', 'max:100'],
             'brand' => ['nullable', 'string', 'max:120'],
-            'item_role' => ['nullable', 'in:standalone,parent,variant,packaging'],
+            'item_role' => ['nullable', Rule::enum(ItemRole::class)],
             'parent_item_id' => ['nullable', 'exists:items,id'],
             'parent_unit_factor' => ['nullable', 'numeric', 'min:0.000001'],
             'packaging_content_item_id' => ['nullable', 'exists:items,id'],
@@ -205,7 +208,7 @@ class ItemController extends Controller
             'purchase_unit_id' => ['nullable', 'exists:units,id'],
             'purchase_conversion_factor' => ['nullable', 'numeric', 'min:0.000001'],
             'default_sale_price' => ['nullable', 'numeric', 'min:0'],
-            'lifecycle_status' => ['nullable', 'in:active,inactive,discontinued'],
+            'lifecycle_status' => ['nullable', Rule::enum(ItemLifecycleStatus::class)],
             'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'min_stock_level' => ['required', 'numeric', 'min:0'],
             'reorder_level' => ['required', 'numeric', 'min:0'],

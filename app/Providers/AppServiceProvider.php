@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Services\Inventory\LedgerStockBalanceProvider;
+use App\Services\Inventory\StockBalanceProvider;
 use App\Services\SettingService;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\Gate;
@@ -16,6 +18,7 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(SettingService::class);
+        $this->app->bind(StockBalanceProvider::class, LedgerStockBalanceProvider::class);
     }
 
     /**
