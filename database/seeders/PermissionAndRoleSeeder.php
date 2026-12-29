@@ -124,6 +124,7 @@ class PermissionAndRoleSeeder extends Seeder
                 'grn.create' => 'Create goods received notes',
                 'grn.edit' => 'Edit draft goods received notes',
                 'grn.cancel' => 'Cancel goods received notes',
+                'grn.receive_expired' => 'Record expired-batch receipts with a mandatory reason',
             ],
             'qc' => [
                 'qc.view' => 'View QC queue and inspections',
@@ -320,7 +321,7 @@ class PermissionAndRoleSeeder extends Seeder
                     'par_targets.view', 'par_targets.create', 'par_targets.edit',
                     'warehouses.view', 'warehouses.edit',
                     'locations.view', 'locations.manage',
-                    'grn.view', 'grn.create', 'grn.edit', 'grn.cancel',
+                    'grn.view', 'grn.create', 'grn.edit', 'grn.cancel', 'grn.receive_expired',
                     'qc.view', 'qc.inspect', 'qc_templates.manage',
                     'putaway.view', 'putaway.execute',
                     'stock.view', 'batches.view', 'batches.manage',

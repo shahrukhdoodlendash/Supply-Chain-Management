@@ -99,6 +99,8 @@ class ReceivingService
                     ]);
                 }
 
+                $this->assertBatchDates($line, $poItem->item->sku);
+
                 GoodsReceiptItem::create([
                     'goods_receipt_id' => $grn->id,
                     'purchase_order_item_id' => $poItem->id,
@@ -129,15 +131,21 @@ class ReceivingService
 
     /**
      * Confirm a draft GRN: post stock into QC hold and create batches.
+     *
+     * Lines whose batch expiry has already passed — or falls before the
+     * received date — require the grn.receive_expired permission plus a
+     * mandatory recorded reason. Even then the stock only enters QC hold;
+     * QC and putaway keep it out of sellable inventory.
      */
-    public function confirm(GoodsReceipt $grn, User $user): GoodsReceipt
+    public function confirm(GoodsReceipt $grn, User $user, ?string $expiryExceptionReason = null): GoodsReceipt
     {
         if ($grn->status !== GrnStatus::Draft) {
             throw ValidationException::withMessages(['status' => 'Only draft GRNs can be confirmed.']);
         }
 
-        return DB::transaction(function () use ($grn, $user): GoodsReceipt {
+        return DB::transaction(function () use ($grn, $user, $expiryExceptionReason): GoodsReceipt {
             $movementLines = [];
+            $expiredLines = [];
 
             foreach ($grn->items as $item) {
                 // Re-validate outstanding at confirm time, excluding this GRN's own quantities.
@@ -152,6 +160,14 @@ class ReceivingService
 
                 $batch = $this->createBatch($grn, $item);
 
+                if ($this->requiresExpiryException($grn, $item, $batch)) {
+                    $expiredLines[] = [
+                        'item' => $poItem->item->sku,
+                        'batch' => $batch->batch_number,
+                        'expires_at' => $batch->expires_at?->toDateString(),
+                    ];
+                }
+
                 $movementLines[] = [
                     'item_id' => $item->item_id,
                     'unit_id' => $item->unit_id,
@@ -162,12 +178,30 @@ class ReceivingService
                 ];
             }
 
+            if ($expiredLines !== []) {
+                $summary = collect($expiredLines)
+                    ->map(fn (array $l) => "{$l['item']} (batch {$l['batch']}, expiry {$l['expires_at']})")
+                    ->implode('; ');
+
+                if (! $user->can('grn.receive_expired')) {
+                    throw ValidationException::withMessages([
+                        'expiry' => "Expired batch(es) cannot be received without the receive-expired permission: {$summary}.",
+                    ]);
+                }
+
+                if (trim((string) $expiryExceptionReason) === '') {
+                    throw ValidationException::withMessages([
+                        'expiry_exception_reason' => 'A reason is required to record an expired-batch receipt.',
+                    ]);
+                }
+            }
+
             $this->ledger->record(
                 StockMovementType::GoodsReceipt,
                 $grn->warehouse_id,
                 $movementLines,
                 $grn,
-                "GRN {$grn->grn_number} confirmed.",
+                "GRN {$grn->grn_number} confirmed.".($expiredLines !== [] ? ' Contains expired batches recorded under expiry exception.' : ''),
                 $user->id,
             );
 
@@ -175,6 +209,13 @@ class ReceivingService
             $grn->save();
 
             $this->logger->log('grn', 'confirm', "Confirmed GRN {$grn->grn_number}.", $grn);
+
+            if ($expiredLines !== []) {
+                $this->logger->log('grn', 'confirm_expired', "Confirmed GRN {$grn->grn_number} with expired batch(es): ".collect($expiredLines)->map(fn (array $l) => "{$l['item']}/{$l['batch']}")->implode(', ').'.', $grn, [
+                    'reason' => $expiryExceptionReason,
+                    'expired_lines' => $expiredLines,
+                ]);
+            }
 
             return $grn->fresh(['items', 'items.batch']);
         });
@@ -215,6 +256,38 @@ class ReceivingService
         $this->logger->log('grn', 'cancel', "Cancelled GRN {$grn->grn_number}.", $grn);
 
         return $grn;
+    }
+
+    /**
+     * Whether receiving this line requires an expiry exception: the batch
+     * expiry has already passed, or falls before the GRN received date.
+     * The expiry date itself remains the last valid day.
+     */
+    public function requiresExpiryException(GoodsReceipt $grn, GoodsReceiptItem $item, ?InventoryBatch $batch = null): bool
+    {
+        $expiresAt = $batch?->expires_at ?? $item->expires_at;
+
+        if ($expiresAt === null) {
+            return false;
+        }
+
+        $threshold = $grn->received_date->greaterThan(now()->startOfDay())
+            ? $grn->received_date
+            : now()->startOfDay();
+
+        return $expiresAt->lt($threshold);
+    }
+
+    public function assertBatchDates(array $line, string $sku): void
+    {
+        $manufacturedAt = $line['manufactured_at'] ?? null;
+        $expiresAt = $line['expires_at'] ?? null;
+
+        if ($manufacturedAt !== null && $expiresAt !== null && $expiresAt < $manufacturedAt) {
+            throw ValidationException::withMessages([
+                'items' => "Expiry date cannot be before the manufacture date for item {$sku}.",
+            ]);
+        }
     }
 
     private function assertLineWithinOutstanding(PurchaseOrderItem $poItem, float $quantity): void

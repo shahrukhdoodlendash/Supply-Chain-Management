@@ -76,12 +76,15 @@ class QcInspectionController extends Controller
         $receiptItem->load(['item.unit', 'goodsReceipt.supplier', 'goodsReceipt.warehouse', 'batch']);
 
         $template = QcChecklistTemplate::resolveFor($receiptItem->item);
+        $batch = $receiptItem->resolveBatch();
 
         return view('warehouse.qc.form', [
             'receiptItem' => $receiptItem,
             'pending' => $this->qc->pendingQuantity($receiptItem),
             'template' => $template?->load('checklistItems'),
             'inspectors' => User::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'batch' => $batch,
+            'batchExpired' => $batch?->expiryDatePassed() ?? false,
         ]);
     }
 

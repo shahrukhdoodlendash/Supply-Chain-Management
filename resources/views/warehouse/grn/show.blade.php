@@ -20,6 +20,9 @@
                 <a href="{{ route('warehouse.grn.edit', $grn) }}" class="btn btn-outline-primary btn-sm">Edit</a>
                 <form method="POST" action="{{ route('warehouse.grn.confirm', $grn) }}" class="d-inline" data-confirm-action data-confirm-method="POST" data-confirm-message="Confirm GRN {{ $grn->grn_number }}? This posts received quantities into QC hold.">
                     @csrf
+                    @if ($expiredItems->isNotEmpty() && $canReceiveExpired)
+                        <input type="text" name="expiry_exception_reason" class="form-control form-control-sm d-inline-block" style="width: 220px;" placeholder="Expiry exception reason (required)" required>
+                    @endif
                     <button class="btn btn-success btn-sm">Confirm &amp; Post to QC</button>
                 </form>
             @endcan
@@ -40,6 +43,24 @@
         @endif
     </x-slot:actions>
 </x-page-header>
+
+@if ($errors->any())
+    <div class="alert alert-danger">{{ $errors->first() }}</div>
+@endif
+
+@if ($expiredItems->isNotEmpty())
+    <div class="alert alert-warning py-2">
+        <strong>Expired batch(es) on this GRN:</strong>
+        @foreach ($expiredItems as $expiredItem)
+            {{ $expiredItem->item->sku ?? 'Item #'.$expiredItem->item_id }}{{ $expiredItem->batch_number ? ' / '.$expiredItem->batch_number : '' }} (expiry {{ $expiredItem->expires_at?->format('d M Y') ?? '—' }}){{ !$loop->last ? ', ' : '' }}
+        @endforeach
+        @if ($canReceiveExpired)
+            Confirmation requires the receive-expired permission and a recorded reason. Expired stock stays in QC hold and can never be sold, allocated or put away.
+        @else
+            Confirmation will be blocked — receiving expired batches requires the receive-expired permission.
+        @endif
+    </div>
+@endif
 
 <div class="row">
     <div class="col-lg-8">

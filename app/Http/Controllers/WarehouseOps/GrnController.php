@@ -142,7 +142,15 @@ class GrnController extends Controller
             'items.item.unit', 'items.batch', 'items.inspections.inspector', 'items.putaways.bin',
         ]);
 
-        return view('warehouse.grn.show', compact('grn'));
+        $expiredItems = $grn->status === GrnStatus::Draft
+            ? $grn->items->filter(fn ($item) => $this->receiving->requiresExpiryException($grn, $item))->values()
+            : collect();
+
+        return view('warehouse.grn.show', [
+            'grn' => $grn,
+            'expiredItems' => $expiredItems,
+            'canReceiveExpired' => $request->user()->can('grn.receive_expired'),
+        ]);
     }
 
     public function edit(Request $request, GoodsReceipt $grn): View
@@ -206,6 +214,8 @@ class GrnController extends Controller
                     continue;
                 }
 
+                $this->receiving->assertBatchDates($line, $poItem->item->sku);
+
                 $grn->items()->create([
                     'purchase_order_item_id' => $poItem->id,
                     'item_id' => $poItem->item_id,
@@ -232,7 +242,11 @@ class GrnController extends Controller
         abort_unless($request->user()->can('grn.edit'), 403);
         $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
 
-        $this->receiving->confirm($grn, $request->user());
+        $validated = $request->validate([
+            'expiry_exception_reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $this->receiving->confirm($grn, $request->user(), $validated['expiry_exception_reason'] ?? null);
 
         return redirect()->route('warehouse.grn.show', $grn)->with('success', "GRN {$grn->grn_number} confirmed — stock moved to QC hold.");
     }

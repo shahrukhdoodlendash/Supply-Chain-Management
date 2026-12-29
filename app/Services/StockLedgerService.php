@@ -136,25 +136,31 @@ class StockLedgerService
 
     /**
      * Available quantity across ALL storage locations in a warehouse.
-     * Optionally restricted to a single batch.
+     * Optionally restricted to a single batch. Expired batches, non-active
+     * batches and inactive bins are excluded unless $excludeUnavailable
+     * is explicitly false (physical-total reporting only).
      */
-    public function availableInWarehouse(int $itemId, int $warehouseId, ?int $batchId = null, bool $excludeUnavailable = false): float
+    public function availableInWarehouse(int $itemId, int $warehouseId, ?int $batchId = null, bool $excludeUnavailable = true): float
     {
         return $this->availableQuery($itemId, $warehouseId, null, $batchId, $excludeUnavailable);
     }
 
     /**
      * Available quantity at one specific bin (optionally one batch).
+     * Expired batches, non-active batches and inactive bins are excluded
+     * unless $excludeUnavailable is explicitly false.
      */
-    public function availableAtLocation(int $itemId, int $warehouseId, int $binId, ?int $batchId = null, bool $excludeUnavailable = false): float
+    public function availableAtLocation(int $itemId, int $warehouseId, int $binId, ?int $batchId = null, bool $excludeUnavailable = true): float
     {
         return $this->availableQuery($itemId, $warehouseId, $binId, $batchId, $excludeUnavailable);
     }
 
     /**
      * Available quantity for one batch across all locations in a warehouse.
+     * Expired batches, non-active batches and inactive bins are excluded
+     * unless $excludeUnavailable is explicitly false.
      */
-    public function availableInBatch(int $itemId, int $warehouseId, int $batchId, bool $excludeUnavailable = false): float
+    public function availableInBatch(int $itemId, int $warehouseId, int $batchId, bool $excludeUnavailable = true): float
     {
         return $this->availableQuery($itemId, $warehouseId, null, $batchId, $excludeUnavailable);
     }

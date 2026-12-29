@@ -45,6 +45,14 @@ class QcService
      */
     public function putawayEligibleQuantity(GoodsReceiptItem $receiptItem): float
     {
+        // Expired batches can never be put away into sellable stock, so
+        // their accepted quantity is not eligible regardless of QC result.
+        $batch = $receiptItem->resolveBatch();
+
+        if ($batch !== null && $batch->expiryDatePassed()) {
+            return 0.0;
+        }
+
         $accepted = (float) QcInspection::query()
             ->where('goods_receipt_item_id', $receiptItem->id)
             ->sum('accepted_quantity');
@@ -98,7 +106,17 @@ class QcService
         return DB::transaction(function () use ($receiptItem, $data, $responses, $user, $inspected, $accepted, $rejected, $quarantined): QcInspection {
             $grn = $receiptItem->goodsReceipt;
             $item = $receiptItem->item;
+            $batch = $receiptItem->resolveBatch();
             $template = QcChecklistTemplate::resolveFor($item);
+
+            // Expired stock must never become sellable: accepted quantity
+            // on an expired batch is rejected — the supported dispositions
+            // are rejection (leaves QC hold) or quarantine (stays held).
+            if ($accepted > 0 && $batch !== null && $batch->expiryDatePassed()) {
+                throw ValidationException::withMessages([
+                    'accepted_quantity' => "Batch {$batch->batch_number} expired on {$batch->expires_at->toDateString()}. Expired stock cannot be accepted — record it as rejected or quarantined.",
+                ]);
+            }
 
             $snapshot = $template?->checklistItems->map(fn ($i) => [
                 'id' => $i->id,
@@ -136,8 +154,6 @@ class QcService
             ]);
 
             if ($rejected > 0) {
-                $batch = $receiptItem->resolveBatch();
-
                 $this->ledger->record(
                     StockMovementType::QcRejection,
                     $grn->warehouse_id,

@@ -42,6 +42,15 @@ class PutawayService
             ]);
         }
 
+        // Expired batches can never enter sellable on-hand stock.
+        $batch = $receiptItem->resolveBatch();
+
+        if ($batch !== null && $batch->expiryDatePassed()) {
+            throw ValidationException::withMessages([
+                'quantity' => "Batch {$batch->batch_number} expired on {$batch->expires_at->toDateString()} and cannot be put away.",
+            ]);
+        }
+
         $eligible = $this->qc->putawayEligibleQuantity($receiptItem);
 
         if ($quantity <= 0 || $quantity > $eligible + 0.0001) {
@@ -52,6 +61,14 @@ class PutawayService
 
         return DB::transaction(function () use ($receiptItem, $bin, $quantity, $user, $grn): Putaway {
             $batch = $receiptItem->resolveBatch();
+
+            // Re-validate expiry inside the transaction: the batch may have
+            // lapsed since the request was loaded.
+            if ($batch !== null && $batch->expiryDatePassed()) {
+                throw ValidationException::withMessages([
+                    'quantity' => "Batch {$batch->batch_number} expired on {$batch->expires_at->toDateString()} and cannot be put away.",
+                ]);
+            }
 
             // qc_hold -> on_hand at the destination bin
             $this->ledger->record(

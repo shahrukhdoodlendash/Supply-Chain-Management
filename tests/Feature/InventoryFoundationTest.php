@@ -219,7 +219,7 @@ it('scopes availability by batch across locations', function (): void {
     expect($ledger->availableInWarehouse($item->id, $this->warehouse->id))->toBe(13.0);
 });
 
-it('excludes expired batches and inactive bins when requested', function (): void {
+it('excludes expired batches and inactive bins by default', function (): void {
     $item = fndItem();
     $ledger = app(StockLedgerService::class);
     $binA = fndBin($this->warehouse, 'A');
@@ -231,8 +231,10 @@ it('excludes expired batches and inactive bins when requested', function (): voi
     fndPost($this->warehouse->id, $item->id, 4, $binA->id, $fresh->id);
     fndPost($this->warehouse->id, $item->id, 8, $binDead->id);
 
-    expect($ledger->availableInWarehouse($item->id, $this->warehouse->id))->toBe(17.0);
-    expect($ledger->availableInWarehouse($item->id, $this->warehouse->id, null, true))->toBe(4.0);
+    // Safe default excludes expired batches and inactive bins; the
+    // physical total remains available via the explicit opt-out.
+    expect($ledger->availableInWarehouse($item->id, $this->warehouse->id))->toBe(4.0);
+    expect($ledger->availableInWarehouse($item->id, $this->warehouse->id, null, false))->toBe(17.0);
 });
 
 // ---------------------------------------------------------------------

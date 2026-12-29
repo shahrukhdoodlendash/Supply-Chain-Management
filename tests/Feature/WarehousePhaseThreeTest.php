@@ -43,6 +43,10 @@ use Illuminate\Validation\ValidationException;
 
 uses(RefreshDatabase::class);
 
+afterEach(function (): void {
+    $this->travelBack();
+});
+
 beforeEach(function (): void {
     $this->seed(DatabaseSeeder::class);
     $this->admin = User::where('email', 'admin@gmail.com')->firstOrFail();
@@ -404,7 +408,9 @@ it('excludes expired batches from pick suggestions', function (): void {
     $item = wh3Item();
     $po = wh3Po($this->warehouse, $supplier, $item, 10);
 
-    // Receive with expiry in the past
+    // Receive a batch that is fresh now but will expire; it is accepted
+    // and put away while valid, then time passes so it becomes expired
+    // on-hand stock (expired stock can no longer enter via GRN/QC).
     $poItem = $po->items->first();
     $this->post('/warehouse/grn', [
         'purchase_order_id' => $po->id,
@@ -412,7 +418,7 @@ it('excludes expired batches from pick suggestions', function (): void {
         'received_date' => now()->toDateString(),
         'items' => [$poItem->id => [
             'received_quantity' => 5, 'damaged_quantity' => 0, 'rejected_quantity' => 0,
-            'batch_number' => 'EXP-1', 'expires_at' => now()->subDay()->toDateString(),
+            'batch_number' => 'EXP-1', 'expires_at' => now()->addDays(5)->toDateString(),
         ]],
     ])->assertRedirect();
 
@@ -430,6 +436,8 @@ it('excludes expired batches from pick suggestions', function (): void {
     $rack = WarehouseRack::create(['warehouse_id' => $this->warehouse->id, 'warehouse_zone_id' => $zone->id, 'code' => 'R1', 'name' => 'R1', 'is_active' => true]);
     $bin = WarehouseBin::create(['warehouse_id' => $this->warehouse->id, 'warehouse_zone_id' => $zone->id, 'warehouse_rack_id' => $rack->id, 'code' => 'B1', 'name' => 'B1', 'bin_type' => BinType::Standard, 'is_active' => true]);
     app(PutawayService::class)->putaway($ri->fresh(), $bin, 5, $this->admin);
+
+    $this->travel(40)->days();
 
     $batch = InventoryBatch::firstOrFail();
     expect($batch->isExpired())->toBeTrue();

@@ -111,6 +111,16 @@ class InventoryBatch extends Model
         return $this->expires_at !== null && $this->expires_at->isPast();
     }
 
+    /**
+     * Whether the expiry date has fully passed. The expiry date itself is
+     * the last valid day, matching the StockLedgerService availability
+     * rule (expires_at >= today remains sellable).
+     */
+    public function expiryDatePassed(): bool
+    {
+        return $this->expires_at !== null && $this->expires_at->lt(now()->startOfDay());
+    }
+
     public function daysToExpiry(): ?int
     {
         return $this->expires_at?->diffInDays(now(), false);

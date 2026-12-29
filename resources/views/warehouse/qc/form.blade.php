@@ -20,6 +20,13 @@
     <div class="alert alert-danger">{{ $errors->first() }}</div>
 @endif
 
+@if ($batchExpired)
+    <div class="alert alert-danger">
+        <strong>Expired batch:</strong> {{ $batch->batch_number }} expired on {{ $batch->expires_at->format('d M Y') }}.
+        Expired stock cannot be accepted — set Accepted to 0 and record the quantity as Rejected or Quarantined.
+    </div>
+@endif
+
 <form method="POST" action="{{ route('warehouse.qc.store', $receiptItem) }}">
     @csrf
     <div class="row">
