@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\WarehouseOps;
 
 use App\Enums\StockMovementType;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\ItemCategory;
@@ -15,11 +16,15 @@ use Illuminate\View\View;
 
 class StockController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('stock.view'), 403);
 
-        $balances = StockBalance::query()
+        $accessibleIds = $this->accessibleWarehouseIds();
+
+        $balances = $this->scopeQueryToAccessibleWarehouses(StockBalance::query())
             ->with(['item.category', 'item.unit', 'warehouse', 'bin.rack.zone', 'batch'])
             ->whereHas('warehouse')
             ->when($request->integer('warehouse_id'), fn ($q, $id) => $q->where('warehouse_id', $id))
@@ -36,10 +41,12 @@ class StockController extends Controller
 
         return view('warehouse.stock.index', [
             'balances' => $balances,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->pluck('name', 'id'),
             'categories' => ItemCategory::query()->orderBy('name')->pluck('name', 'id'),
-            'bins' => WarehouseBin::query()->with('rack.zone', 'warehouse')->get()
+            'bins' => WarehouseBin::query()->with('rack.zone', 'warehouse')
+                ->when($accessibleIds !== null, fn ($q) => $q->whereIn('warehouse_id', $accessibleIds === [] ? [0] : $accessibleIds))
+                ->get()
                 ->mapWithKeys(fn ($b) => [$b->id => $b->warehouse->code.' / '.$b->fullCode()]),
             'filters' => $request->only(['warehouse_id', 'item_id', 'category_id', 'bin_id', 'batch', 'status']),
         ]);
@@ -49,7 +56,7 @@ class StockController extends Controller
     {
         abort_unless($request->user()->can('stock.view'), 403);
 
-        $movements = StockMovement::query()
+        $movements = $this->scopeQueryToAccessibleWarehouses(StockMovement::query())
             ->with(['warehouse', 'items.item', 'items.bin', 'items.batch', 'creator', 'reference'])
             ->when($request->integer('warehouse_id'), fn ($q, $id) => $q->where('warehouse_id', $id))
             ->when($request->integer('item_id'), fn ($q, $id) => $q->whereHas('items', fn ($i) => $i->where('item_id', $id)))
@@ -63,7 +70,7 @@ class StockController extends Controller
 
         return view('warehouse.stock.movements', [
             'movements' => $movements,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->pluck('name', 'id'),
             'types' => StockMovementType::options(),
             'filters' => $request->only(['warehouse_id', 'item_id', 'type', 'date_from', 'date_to']),
@@ -75,8 +82,9 @@ class StockController extends Controller
         abort_unless($request->user()->can('stock.view'), 403);
 
         $warehouseId = $request->integer('warehouse_id') ?: null;
+        $this->abortUnlessWarehouseAccess($request, $warehouseId);
 
-        $rows = StockBalance::query()
+        $rows = $this->scopeQueryToAccessibleWarehouses(StockBalance::query())
             ->selectRaw('item_id, SUM(on_hand_quantity) as on_hand, SUM(reserved_quantity) as reserved, SUM(qc_hold_quantity) as qc_hold')
             ->whereHas('warehouse')
             ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
@@ -95,7 +103,7 @@ class StockController extends Controller
 
         return view('warehouse.stock.summary', [
             'rows' => $rows,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'warehouseId' => $warehouseId,
         ]);
     }

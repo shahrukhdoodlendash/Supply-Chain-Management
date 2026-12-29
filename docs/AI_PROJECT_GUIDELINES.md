@@ -203,6 +203,31 @@ Routes live under the `/warehouse` prefix, named `warehouse.*`. Controllers are 
 
 Each line targets a quantity **bucket**: `on_hand`, `reserved`, or `qc_hold` (constants `StockLedgerService::BUCKET_*`). Quantities are always positive; `direction` (`in`/`out`) decides the sign. Optional `warehouse_bin_id`, `inventory_batch_id`, `unit_id` give location/batch granularity.
 
+### Unit normalization (mandatory)
+
+- `items.unit_id` is the item's **stock-keeping (base) unit** and must reference a base unit (`units.base_unit_id IS NULL`); `ItemController` enforces this on create/update.
+- `stock_balances` quantities and `stock_movement_items.base_quantity` are always in the item's stock unit.
+- `App\Services\UnitConversionService::toBase()` converts a transaction quantity + unit into base units using **bcmath only** — never PHP floats as the source of truth. Resolution order: stock unit (factor 1) → `items.purchase_unit_id` + `purchase_conversion_factor` → `units.base_unit_id`/`conversion_factor` chain (same dimension, cycle-guarded, depth ≤ 10).
+- `stock_movement_items.quantity` + `unit_id` preserve the **original transaction** quantity/unit; `base_quantity` is the signed normalized amount actually applied to balances. Ledger lines are normalized centrally in `StockLedgerService::applyLine()` — services must never pre-convert.
+- Services that allocate stock against balances (`TransferService::dispatch`, `SupplierReturnService::dispatch`) compare and allocate in **base units**, then post ledger lines in the stock unit to avoid double conversion. Document quantities stay in transaction units.
+- `php artisan inventory:normalize-units` backfills `base_quantity` on pre-existing ledger lines (= `quantity`, since history was effectively base-unit) and audits items/lines with non-base units. It never recomputes history through conversion factors.
+
+### Availability API
+
+Use the explicit methods — do not call the legacy point-lookup `available()` for aggregates:
+
+- `availableInWarehouse(itemId, warehouseId, ?batchId, excludeUnavailable)` — warehouse aggregate.
+- `availableAtLocation(itemId, warehouseId, binId, ?batchId, excludeUnavailable)` — exact bin (+ optional batch).
+- `availableInBatch(itemId, warehouseId, batchId, excludeUnavailable)` — batch aggregate.
+- `allocatableBalances(...)` — yields the `StockBalance` rows backing an allocation (used by transfer dispatch / supplier returns).
+- `onHandTotal` / `reservedTotal` / `qcHoldTotal` — per-warehouse bucket sums.
+
+`excludeUnavailable = true` excludes expired/quarantined batches and inactive bins. `available()` retains its original exact-dimension semantics for BC; `null` dimensions match only the NULL-dimension row.
+
+### Balance uniqueness
+
+`stock_balances` uniqueness is enforced by generated columns `bin_key`/`batch_key` (`COALESCE(dim, 0)`) inside `sb_item_wh_bin_batch_unique` — MySQL unique indexes treat NULLs as distinct, so nullable dimensions cannot appear directly. `StockBalance::saving` keeps the keys in sync. `StockLedgerService::lockBalance()` retries the select on unique-violation races.
+
 `StockMovementType` values: `goods_receipt`, `qc_acceptance`, `qc_rejection`, `putaway`, `stock_adjustment`, `transfer_out`, `transfer_in`, `supplier_return`, `reservation`, `reservation_release`, `damage`, `expiry`.
 
 `App\Services\Inventory\LedgerStockBalanceProvider` implements the Phase 2 `StockBalanceProvider` contract from the ledger (on-hand/reserved from `stock_balances`; incoming = submitted-PO ordered qty minus GRN-received qty). `UnavailableStockBalanceProvider` remains for tests/fallback.
@@ -223,7 +248,9 @@ Each line targets a quantity **bucket**: `on_hand`, `reserved`, or `qc_hold` (co
 
 ### Warehouse permissions
 
-Granular `{module}.{action}` permissions seeded in `PermissionAndRoleSeeder` covering `grn.*`, `qc.*`, `qc_templates.manage`, `putaway.*`, `locations.*`, `stock.view`, `batches.*`, `barcode.manage`, `labels.print`, `picking.view`, `cycle_counts.*`, `adjustments.approve`, `transfers.*`, `supplier_returns.*`. Warehouse-level scoping is enforced server-side.
+Granular `{module}.{action}` permissions seeded in `PermissionAndRoleSeeder` covering `grn.*`, `qc.*`, `qc_templates.manage`, `putaway.*`, `locations.*`, `stock.view`, `batches.*`, `barcode.manage`, `labels.print`, `picking.view`, `cycle_counts.*`, `adjustments.approve`, `transfers.*`, `supplier_returns.*`.
+
+**Access-scope enforcement is server-side and mandatory.** `User::accessibleWarehouseIds()` returns `null` for organization scope (unrestricted) or the assigned warehouse IDs for warehouse/branch scope (branch scope is further limited to `warehouses.type = branch`). All `WarehouseOps` and warehouse-scoped Procurement controllers use the `App\Http\Controllers\Concerns\AuthorizesWarehouseAccess` trait: `scopeQueryToAccessibleWarehouses()` on list queries, `abortUnlessWarehouseAccess()`/`abortUnlessRequestWarehouseAccess()` on record-level and mutating actions, and `scopeWarehouseOptionsQuery()` for warehouse dropdowns. These checks are additive to `can()` permission checks — never rely on hidden sidebar links or Blade `@can` for security. Branch-destined `warehouse_transfers` cannot be received via `TransferService::receive()`; they must flow through the future Transfer In (TI) flow to keep a single authoritative stock posting.
 
 ---
 

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Enums\StockMovementType;
 use App\Enums\TransferStatus;
+use App\Enums\WarehouseType;
 use App\Models\User;
 use App\Models\WarehouseTransfer;
 use App\Models\WarehouseTransferItem;
@@ -23,6 +24,7 @@ class TransferService
     public function __construct(
         private readonly StockLedgerService $ledger,
         private readonly ActivityLogger $logger,
+        private readonly UnitConversionService $units,
     ) {}
 
     /**
@@ -30,11 +32,19 @@ class TransferService
      */
     public function availableFor(WarehouseTransferItem $item): float
     {
-        return $this->ledger->available(
-            $item->item_id,
-            $item->transfer->source_warehouse_id,
-            $item->source_bin_id,
-            $item->inventory_batch_id,
+        $warehouseId = $item->transfer->source_warehouse_id;
+
+        // A specified source bin means "stock at that location"; a null bin
+        // means "anywhere in the source warehouse". Expired batches and
+        // inactive bins are excluded from dispatchable stock.
+        if ($item->source_bin_id !== null) {
+            return $this->ledger->availableAtLocation(
+                $item->item_id, $warehouseId, $item->source_bin_id, $item->inventory_batch_id, true,
+            );
+        }
+
+        return $this->ledger->availableInWarehouse(
+            $item->item_id, $warehouseId, $item->inventory_batch_id, true,
         );
     }
 
@@ -58,23 +68,64 @@ class TransferService
                     continue;
                 }
 
+                // Balances are maintained in the item's stock (base) unit,
+                // so availability checks and allocation run in base units.
+                // The transfer document keeps its transaction unit; ledger
+                // lines are posted in stock units to avoid double conversion.
+                $stockUnitId = (int) $item->item->unit_id;
+                $qtyBase = (float) $this->units->toBase(
+                    $item->item,
+                    $item->unit_id !== null ? (int) $item->unit_id : null,
+                    $qty,
+                )['base_quantity'];
+
                 $available = $this->availableFor($item);
 
-                if ($qty > $available + 0.0001) {
+                if ($qtyBase > $available + 0.0001) {
                     throw ValidationException::withMessages([
                         'items' => "Insufficient available stock for item {$item->item->sku} (available: {$available}).",
                     ]);
                 }
 
-                $lines[] = [
-                    'item_id' => $item->item_id,
-                    'unit_id' => $item->unit_id,
-                    'quantity' => $qty,
-                    'bucket' => StockLedgerService::BUCKET_ON_HAND,
-                    'direction' => 'out',
-                    'warehouse_bin_id' => $item->source_bin_id,
-                    'inventory_batch_id' => $item->inventory_batch_id,
-                ];
+                // Allocate across actual balance rows so the ledger 'out'
+                // lines decrement the same locations/batches that
+                // availability was computed from.
+                $allocated = 0.0;
+
+                foreach ($this->ledger->allocatableBalances(
+                    $item->item_id,
+                    $transfer->source_warehouse_id,
+                    $item->source_bin_id,
+                    $item->inventory_batch_id,
+                ) as $balance) {
+                    if ($qtyBase - $allocated <= 0.0001) {
+                        break;
+                    }
+
+                    $take = min($qtyBase - $allocated, $balance->availableQuantity());
+
+                    if ($take <= 0.0001) {
+                        continue;
+                    }
+
+                    $lines[] = [
+                        'item_id' => $item->item_id,
+                        'unit_id' => $stockUnitId,
+                        'quantity' => $take,
+                        'bucket' => StockLedgerService::BUCKET_ON_HAND,
+                        'direction' => 'out',
+                        'warehouse_bin_id' => $balance->warehouse_bin_id,
+                        'inventory_batch_id' => $balance->inventory_batch_id,
+                    ];
+
+                    $allocated += $take;
+                }
+
+                if ($allocated + 0.0001 < $qtyBase) {
+                    throw ValidationException::withMessages([
+                        'items' => "Insufficient allocatable stock for item {$item->item->sku}.",
+                    ]);
+                }
 
                 $item->dispatched_quantity = (float) $item->dispatched_quantity + $qty;
                 $item->save();
@@ -111,6 +162,15 @@ class TransferService
     public function receive(WarehouseTransfer $transfer, array $receipts, User $user, ?int $binId = null): WarehouseTransfer
     {
         $this->assertStatus($transfer, [TransferStatus::InTransit, TransferStatus::PartiallyReceived]);
+
+        // Branch-destined stock must be received through the Phase 4
+        // Transfer In (TI) flow so there is exactly one authoritative
+        // stock posting. Receiving here would double-count inventory.
+        if ($transfer->destinationWarehouse?->type === WarehouseType::Branch) {
+            throw ValidationException::withMessages([
+                'status' => 'Branch-destined transfers must be received through Transfer In (TI), not the warehouse transfer receive action.',
+            ]);
+        }
 
         return DB::transaction(function () use ($transfer, $receipts, $user, $binId): WarehouseTransfer {
             $lines = [];

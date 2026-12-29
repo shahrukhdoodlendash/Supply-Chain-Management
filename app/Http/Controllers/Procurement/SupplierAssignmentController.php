@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Procurement;
 
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Supplier;
 use App\Models\SupplierWarehouseCategory;
@@ -12,9 +13,12 @@ use Illuminate\Validation\Rule;
 
 class SupplierAssignmentController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function store(Request $request, Supplier $supplier, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_assignments.manage'), 403);
+        $this->abortUnlessRequestWarehouseAccess($request);
         abort_unless($supplier->is_active, 422, 'Inactive suppliers cannot receive new assignments.');
 
         $validated = $request->validate([
@@ -49,6 +53,7 @@ class SupplierAssignmentController extends Controller
     {
         abort_unless($request->user()->can('supplier_assignments.manage'), 403);
         abort_unless($assignment->supplier_id === $supplier->id, 404);
+        $this->abortUnlessWarehouseAccess($request, $assignment->warehouse_id === null ? null : (int) $assignment->warehouse_id);
 
         $validated = $request->validate([
             'status' => ['required', Rule::in(['active', 'inactive'])],
@@ -67,6 +72,7 @@ class SupplierAssignmentController extends Controller
     {
         abort_unless($request->user()->can('supplier_assignments.manage'), 403);
         abort_unless($assignment->supplier_id === $supplier->id, 404);
+        $this->abortUnlessWarehouseAccess($request, $assignment->warehouse_id === null ? null : (int) $assignment->warehouse_id);
 
         $assignment->delete();
         $logger->log('supplier_assignments', 'delete', "Removed supplier assignment #{$assignment->id}.", $assignment);

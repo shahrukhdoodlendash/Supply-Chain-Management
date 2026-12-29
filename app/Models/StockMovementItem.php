@@ -21,6 +21,7 @@ class StockMovementItem extends Model
         'warehouse_bin_id',
         'inventory_batch_id',
         'quantity',
+        'base_quantity',
     ];
 
     /**
@@ -29,7 +30,8 @@ class StockMovementItem extends Model
     protected function casts(): array
     {
         return [
-            'quantity' => 'decimal:3',
+            'quantity' => 'decimal:4',
+            'base_quantity' => 'decimal:4',
         ];
     }
 

@@ -194,7 +194,7 @@ class ReceivingService
                 'quantity' => (float) $i->received_quantity,
                 'bucket' => StockLedgerService::BUCKET_QC_HOLD,
                 'direction' => 'out',
-                'inventory_batch_id' => $i->batch?->id,
+                'inventory_batch_id' => $i->resolveBatch()?->id,
             ])->all();
 
             if ($lines !== []) {
@@ -234,12 +234,25 @@ class ReceivingService
             ->where('goods_receipt_item_id', $item->id)
             ->first();
 
+        $batchNumber = $item->batch_number ?: 'LOT-'.str_pad((string) $item->id, 6, '0', STR_PAD_LEFT);
+
+        // Batches are unique per (item, warehouse, batch_number): a batch
+        // number already received at this warehouse resolves to the
+        // existing batch instead of creating a duplicate row.
+        $existing ??= InventoryBatch::query()
+            ->where('item_id', $item->item_id)
+            ->where('warehouse_id', $grn->warehouse_id)
+            ->where('batch_number', $batchNumber)
+            ->first();
+
         if ($existing) {
-            return $existing;
+            $existing->increment('received_quantity', (float) $item->received_quantity);
+
+            return $existing->fresh();
         }
 
         return InventoryBatch::create([
-            'batch_number' => $item->batch_number ?: 'LOT-'.str_pad((string) $item->id, 6, '0', STR_PAD_LEFT),
+            'batch_number' => $batchNumber,
             'item_id' => $item->item_id,
             'supplier_id' => $grn->supplier_id,
             'goods_receipt_item_id' => $item->id,

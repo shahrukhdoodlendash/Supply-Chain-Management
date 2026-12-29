@@ -109,6 +109,16 @@ class WarehouseTransfer extends Model
         return $this->hasMany(WarehouseTransferItem::class);
     }
 
+    /**
+     * Transfer In documents receiving this transfer at a branch.
+     *
+     * @return HasMany<TransferIn, $this>
+     */
+    public function transferIns(): HasMany
+    {
+        return $this->hasMany(TransferIn::class);
+    }
+
     public function isEditable(): bool
     {
         return $this->status === TransferStatus::Draft;

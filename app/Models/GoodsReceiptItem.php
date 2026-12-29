@@ -102,6 +102,31 @@ class GoodsReceiptItem extends Model
         return $this->hasOne(InventoryBatch::class, 'goods_receipt_item_id');
     }
 
+    /**
+     * The batch this receipt line posted into. Batches are unique per
+     * (item, warehouse, batch_number), so a batch created by an earlier
+     * GRN for the same batch number is shared — in that case the
+     * goods_receipt_item_id link points at the first receipt and we
+     * fall back to resolving by the batch identity triple.
+     */
+    public function resolveBatch(): ?InventoryBatch
+    {
+        $batch = $this->batch;
+
+        if ($batch !== null) {
+            return $batch;
+        }
+
+        $batchNumber = $this->batch_number
+            ?: 'LOT-'.str_pad((string) $this->id, 6, '0', STR_PAD_LEFT);
+
+        return InventoryBatch::query()
+            ->where('item_id', $this->item_id)
+            ->where('warehouse_id', $this->goodsReceipt?->warehouse_id)
+            ->where('batch_number', $batchNumber)
+            ->first();
+    }
+
     public function remainingQuantity(): float
     {
         return max(0.0, (float) $this->received_quantity - (float) $this->accepted_quantity - (float) $this->rejected_quantity);

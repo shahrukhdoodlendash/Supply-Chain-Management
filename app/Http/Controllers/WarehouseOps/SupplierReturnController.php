@@ -4,6 +4,7 @@ namespace App\Http\Controllers\WarehouseOps;
 
 use App\Enums\ReturnReason;
 use App\Enums\SupplierReturnStatus;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\GoodsReceipt;
 use App\Models\GoodsReceiptItem;
@@ -23,13 +24,15 @@ use Illuminate\View\View;
 
 class SupplierReturnController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function __construct(private readonly SupplierReturnService $returns) {}
 
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('supplier_returns.view'), 403);
 
-        $returns = SupplierReturn::query()
+        $returns = $this->scopeQueryToAccessibleWarehouses(SupplierReturn::query())
             ->with(['supplier', 'warehouse', 'goodsReceipt', 'creator', 'items.item'])
             ->withCount('items')
             ->when($request->input('search'), fn ($q, $s) => $q->where('return_number', 'like', "%{$s}%"))
@@ -45,7 +48,7 @@ class SupplierReturnController extends Controller
             'statuses' => SupplierReturnStatus::options(),
             'reasons' => ReturnReason::options(),
             'suppliers' => Supplier::query()->active()->orderBy('name')->pluck('name', 'id'),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'filters' => $request->only(['search', 'supplier_id', 'warehouse_id', 'status']),
         ]);
     }
@@ -60,15 +63,17 @@ class SupplierReturnController extends Controller
             $goodsReceipt = GoodsReceipt::query()
                 ->with(['supplier', 'warehouse', 'items.item.unit'])
                 ->findOrFail($request->integer('goods_receipt_id'));
+
+            $this->abortUnlessWarehouseAccess($request, (int) $goodsReceipt->warehouse_id);
         }
 
         return view('warehouse.returns.form', [
             'return' => new SupplierReturn,
             'reasons' => ReturnReason::options(),
             'suppliers' => Supplier::query()->active()->orderBy('name')->pluck('name', 'id'),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'goodsReceipt' => $goodsReceipt,
-            'eligibleGrns' => GoodsReceipt::query()->with('supplier')->whereNotIn('status', ['draft', 'cancelled'])->latest()->limit(200)->get(),
+            'eligibleGrns' => $this->scopeQueryToAccessibleWarehouses(GoodsReceipt::query())->with('supplier')->whereNotIn('status', ['draft', 'cancelled'])->latest()->limit(200)->get(),
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->pluck('name', 'id'),
             'units' => Unit::query()->orderBy('name')->pluck('name', 'id'),
         ]);
@@ -77,6 +82,7 @@ class SupplierReturnController extends Controller
     public function store(Request $request, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.create'), 403);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $request->validate([
             'supplier_id' => ['required', 'exists:suppliers,id'],
@@ -98,6 +104,10 @@ class SupplierReturnController extends Controller
 
         $return = DB::transaction(function () use ($validated, $request): SupplierReturn {
             $grn = isset($validated['goods_receipt_id']) ? GoodsReceipt::find($validated['goods_receipt_id']) : null;
+
+            if ($grn !== null) {
+                $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
+            }
 
             $return = SupplierReturn::create([
                 'return_number' => $this->returns->nextReturnNumber(),
@@ -136,6 +146,7 @@ class SupplierReturnController extends Controller
     public function show(Request $request, SupplierReturn $return): View
     {
         abort_unless($request->user()->can('supplier_returns.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
 
         $return->load([
             'supplier', 'warehouse', 'goodsReceipt', 'purchaseOrder', 'creator',
@@ -148,6 +159,7 @@ class SupplierReturnController extends Controller
     public function submit(Request $request, SupplierReturn $return): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.create'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
         abort_unless($return->status === SupplierReturnStatus::Draft, 403);
 
         $return->update(['status' => SupplierReturnStatus::Submitted]);
@@ -158,6 +170,7 @@ class SupplierReturnController extends Controller
     public function approve(Request $request, SupplierReturn $return, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.approve'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
         abort_unless($return->status === SupplierReturnStatus::Submitted, 403);
 
         $return->update(['status' => SupplierReturnStatus::Approved, 'approved_by' => $request->user()->id]);
@@ -169,6 +182,7 @@ class SupplierReturnController extends Controller
     public function dispatch(Request $request, SupplierReturn $return): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.dispatch'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
 
         $this->returns->dispatch($return, $request->user());
 
@@ -178,6 +192,7 @@ class SupplierReturnController extends Controller
     public function complete(Request $request, SupplierReturn $return): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.complete'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
 
         $this->returns->complete($return, $request->user());
 
@@ -187,6 +202,7 @@ class SupplierReturnController extends Controller
     public function reject(Request $request, SupplierReturn $return): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.approve'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
 
         $this->returns->reject($return, $request->user());
 
@@ -196,6 +212,7 @@ class SupplierReturnController extends Controller
     public function cancel(Request $request, SupplierReturn $return): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.create'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
 
         $this->returns->cancel($return, $request->user());
 
@@ -208,6 +225,7 @@ class SupplierReturnController extends Controller
     public function storeReplacement(Request $request, SupplierReturn $return, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.complete'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
 
         $validated = $request->validate([
             'item_id' => ['required', 'exists:items,id'],
@@ -228,6 +246,7 @@ class SupplierReturnController extends Controller
     public function destroy(Request $request, SupplierReturn $return, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('supplier_returns.create'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $return->warehouse_id);
         abort_unless($return->status === SupplierReturnStatus::Draft, 403);
 
         $return->delete();

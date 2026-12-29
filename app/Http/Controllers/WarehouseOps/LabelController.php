@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\WarehouseOps;
 
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\InventoryBatch;
 use App\Models\Item;
@@ -19,6 +20,8 @@ use Illuminate\View\View;
  */
 class LabelController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     private const TYPES = [
         'item' => 'Item Label',
         'batch' => 'Batch Label',
@@ -33,13 +36,19 @@ class LabelController extends Controller
     {
         abort_unless($request->user()->can('labels.print'), 403);
 
+        $accessibleIds = $this->accessibleWarehouseIds();
+
         return view('warehouse.labels.index', [
             'types' => self::TYPES,
             'sizes' => self::SIZES,
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->get(['id', 'sku', 'name']),
-            'batches' => InventoryBatch::query()->with('item')->latest()->limit(300)->get(),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->get(),
-            'bins' => WarehouseBin::query()->with('rack.zone', 'warehouse')->get(),
+            'batches' => InventoryBatch::query()->with('item')
+                ->when($accessibleIds !== null, fn ($q) => $q->whereIn('warehouse_id', $accessibleIds === [] ? [0] : $accessibleIds))
+                ->latest()->limit(300)->get(),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->get(),
+            'bins' => WarehouseBin::query()->with('rack.zone', 'warehouse')
+                ->when($accessibleIds !== null, fn ($q) => $q->whereIn('warehouse_id', $accessibleIds === [] ? [0] : $accessibleIds))
+                ->get(),
         ]);
     }
 
@@ -66,6 +75,14 @@ class LabelController extends Controller
             'rack' => WarehouseRack::with('zone', 'warehouse')->findOrFail($validated['rack_id']),
             'location' => Warehouse::findOrFail($validated['warehouse_id']),
         };
+
+        $subjectWarehouseId = match ($type) {
+            'batch' => $subject->warehouse_id,
+            'bin', 'rack' => $subject->warehouse_id,
+            'location' => $subject->id,
+            default => null,
+        };
+        $this->abortUnlessWarehouseAccess($request, $subjectWarehouseId === null ? null : (int) $subjectWarehouseId);
 
         // Barcode value: prefer a registered barcode, else derive from SKU/code.
         $barcode = ItemBarcode::query()

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\WarehouseOps;
 use App\Enums\AdjustmentReason;
 use App\Enums\StockAdjustmentStatus;
 use App\Enums\StockCountType;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\StockAdjustment;
@@ -24,11 +25,13 @@ use Illuminate\View\View;
 
 class StockCountController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('cycle_counts.view'), 403);
 
-        $counts = StockCount::query()
+        $counts = $this->scopeQueryToAccessibleWarehouses(StockCount::query())
             ->with(['warehouse', 'creator', 'zone', 'bin', 'item'])
             ->withCount('items')
             ->when($request->integer('warehouse_id'), fn ($q, $id) => $q->where('warehouse_id', $id))
@@ -39,7 +42,7 @@ class StockCountController extends Controller
 
         return view('warehouse.counts.index', [
             'counts' => $counts,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'filters' => $request->only(['warehouse_id', 'status']),
         ]);
     }
@@ -49,11 +52,12 @@ class StockCountController extends Controller
         abort_unless($request->user()->can('cycle_counts.create'), 403);
 
         $warehouseId = $request->integer('warehouse_id');
+        $this->abortUnlessWarehouseAccess($request, $warehouseId ?: null);
 
         return view('warehouse.counts.form', [
             'count' => new StockCount,
             'countTypes' => StockCountType::options(),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'selectedWarehouse' => $warehouseId,
             'zones' => $warehouseId ? WarehouseZone::query()->where('warehouse_id', $warehouseId)->orderBy('code')->get() : collect(),
             'bins' => $warehouseId ? WarehouseBin::query()->where('warehouse_id', $warehouseId)->with('rack.zone')->orderBy('code')->get() : collect(),
@@ -64,6 +68,7 @@ class StockCountController extends Controller
     public function store(Request $request, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('cycle_counts.create'), 403);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $request->validate([
             'warehouse_id' => ['required', 'exists:warehouses,id'],
@@ -95,6 +100,7 @@ class StockCountController extends Controller
     public function show(Request $request, StockCount $count): View
     {
         abort_unless($request->user()->can('cycle_counts.view'), '403');
+        $this->abortUnlessWarehouseAccess($request, (int) $count->warehouse_id);
 
         $count->load(['warehouse', 'creator', 'zone', 'bin', 'item', 'items.item.unit', 'items.bin.rack.zone', 'items.batch', 'items.counter', 'items.verifier']);
 
@@ -107,6 +113,7 @@ class StockCountController extends Controller
     public function updateCounts(Request $request, StockCount $count): RedirectResponse
     {
         abort_unless($request->user()->can('cycle_counts.create'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $count->warehouse_id);
         abort_unless($count->status === 'open', 403);
 
         $validated = $request->validate([
@@ -140,6 +147,7 @@ class StockCountController extends Controller
     public function verify(Request $request, StockCount $count): RedirectResponse
     {
         abort_unless($request->user()->can('cycle_counts.verify'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $count->warehouse_id);
         abort_unless($count->status === 'open', 403);
 
         $validated = $request->validate([
@@ -168,6 +176,7 @@ class StockCountController extends Controller
     public function destroy(Request $request, StockCount $count, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('cycle_counts.create'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $count->warehouse_id);
         abort_unless($count->status === 'open', 403);
 
         $count->delete();
@@ -182,6 +191,7 @@ class StockCountController extends Controller
     public function createAdjustment(Request $request, StockCount $count, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('adjustments.create'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $count->warehouse_id);
 
         $validated = $request->validate([
             'reason' => ['required', Rule::enum(AdjustmentReason::class)],

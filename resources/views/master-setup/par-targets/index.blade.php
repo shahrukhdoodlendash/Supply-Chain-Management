@@ -4,11 +4,11 @@
 
 @section('breadcrumb')
     <li class="breadcrumb-item text-muted">Master Setup</li>
-    <li class="breadcrumb-item active" aria-current="page">Items &amp; PAR Targets</li>
+    <li class="breadcrumb-item active" aria-current="page">Items & PAR Targets</li>
 @endsection
 
 @section('content')
-<x-page-header title="Items &amp; PAR Targets" description="Define Periodic Automatic Replenishment targets per item and warehouse. These are planning targets, not actual stock balances.">
+<x-page-header title="Items & PAR Targets" description="Define Periodic Automatic Replenishment targets per item and warehouse. These are planning targets, not actual stock balances.">
     <x-slot:actions>
         @can('par_targets.create')
             <a href="{{ route('par-targets.create') }}" class="btn btn-primary btn-sm">

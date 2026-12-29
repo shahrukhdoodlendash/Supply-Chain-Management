@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\WarehouseOps;
 
 use App\Enums\PickStrategy;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\Warehouse;
@@ -13,6 +14,8 @@ use Illuminate\View\View;
 
 class PickSuggestionController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function __construct(private readonly PickSuggestionService $suggestions) {}
 
     public function index(Request $request): View
@@ -20,13 +23,15 @@ class PickSuggestionController extends Controller
         abort_unless($request->user()->can('picking.view'), 403);
 
         $items = Item::query()->active()->orderBy('sku')->limit(500)->pluck('name', 'id');
-        $warehouses = Warehouse::query()->active()->orderBy('name')->pluck('name', 'id');
+        $warehouses = $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id');
 
         $results = collect();
         $hasSearched = false;
         $expiredWarning = false;
 
         if ($request->filled('item_id') && $request->filled('warehouse_id')) {
+            $this->abortUnlessRequestWarehouseAccess($request);
+
             $validated = $request->validate([
                 'item_id' => ['required', 'exists:items,id'],
                 'warehouse_id' => ['required', 'exists:warehouses,id'],

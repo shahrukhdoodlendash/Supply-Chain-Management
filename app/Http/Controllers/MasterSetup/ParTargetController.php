@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\MasterSetup;
 
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\ItemParTarget;
@@ -15,6 +16,8 @@ use Illuminate\View\View;
 
 class ParTargetController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('par_targets.view'), 403);
@@ -24,7 +27,7 @@ class ParTargetController extends Controller
         $warehouseId = $request->input('warehouse_id');
         $status = $request->input('status');
 
-        $parTargets = ItemParTarget::query()
+        $parTargets = $this->scopeQueryToAccessibleWarehouses(ItemParTarget::query())
             ->with(['item.unit', 'warehouse'])
             ->when($search !== '', function ($query) use ($search): void {
                 $query->whereHas('item', function ($sub) use ($search): void {
@@ -44,7 +47,7 @@ class ParTargetController extends Controller
             ->withQueryString();
 
         $items = Item::query()->orderBy('name')->get()->mapWithKeys(fn (Item $i) => [$i->id => "{$i->sku} — {$i->name}"]);
-        $warehouses = Warehouse::query()->orderBy('name')->get()->mapWithKeys(fn (Warehouse $w) => [$w->id => "{$w->code} — {$w->name}"]);
+        $warehouses = $this->scopeWarehouseOptionsQuery(Warehouse::query()->orderBy('name'))->get()->mapWithKeys(fn (Warehouse $w) => [$w->id => "{$w->code} — {$w->name}"]);
 
         return view('master-setup.par-targets.index', compact(
             'parTargets',
@@ -72,13 +75,14 @@ class ParTargetController extends Controller
                 'is_active' => true,
             ]),
             'items' => Item::query()->active()->orderBy('name')->get()->mapWithKeys(fn (Item $i) => [$i->id => "{$i->sku} — {$i->name}"]),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->get()->mapWithKeys(fn (Warehouse $w) => [$w->id => "{$w->code} — {$w->name}"]),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->get()->mapWithKeys(fn (Warehouse $w) => [$w->id => "{$w->code} — {$w->name}"]),
         ]);
     }
 
     public function store(Request $request, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('par_targets.create'), 403);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $request->validate([
             'item_id' => ['required', Rule::exists('items', 'id')->where('is_active', true)->whereNull('deleted_at')],
@@ -118,6 +122,7 @@ class ParTargetController extends Controller
     public function show(Request $request, ItemParTarget $parTarget): View
     {
         abort_unless($request->user()->can('par_targets.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $parTarget->warehouse_id);
 
         $parTarget->load(['item.unit', 'item.category', 'warehouse', 'creator', 'updater']);
 
@@ -127,6 +132,7 @@ class ParTargetController extends Controller
     public function edit(Request $request, ItemParTarget $parTarget): View
     {
         abort_unless($request->user()->can('par_targets.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $parTarget->warehouse_id);
 
         $items = Item::query()
             ->where(fn ($q) => $q->where('is_active', true)->orWhere('id', $parTarget->item_id))
@@ -134,7 +140,7 @@ class ParTargetController extends Controller
             ->get()
             ->mapWithKeys(fn (Item $i) => [$i->id => "{$i->sku} — {$i->name}"]);
 
-        $warehouses = Warehouse::query()
+        $warehouses = $this->scopeWarehouseOptionsQuery(Warehouse::query())
             ->where(fn ($q) => $q->where('is_active', true)->orWhere('id', $parTarget->warehouse_id))
             ->orderBy('name')
             ->get()
@@ -146,6 +152,8 @@ class ParTargetController extends Controller
     public function update(Request $request, ItemParTarget $parTarget, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('par_targets.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $parTarget->warehouse_id);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $request->validate([
             'item_id' => ['required', 'exists:items,id'],
@@ -184,6 +192,7 @@ class ParTargetController extends Controller
     public function toggleStatus(Request $request, ItemParTarget $parTarget, ActivityLogger $logger): JsonResponse|RedirectResponse
     {
         abort_unless($request->user()->can('par_targets.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $parTarget->warehouse_id);
 
         $newState = $request->has('is_active') ? $request->boolean('is_active') : ! $parTarget->is_active;
 
@@ -208,6 +217,7 @@ class ParTargetController extends Controller
     public function destroy(Request $request, ItemParTarget $parTarget, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('par_targets.delete'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $parTarget->warehouse_id);
 
         $id = $parTarget->id;
         $parTarget->delete();

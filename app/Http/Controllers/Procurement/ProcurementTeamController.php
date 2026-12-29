@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Procurement;
 
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\ItemCategory;
 use App\Models\ProcurementTeam;
@@ -17,6 +18,8 @@ use Illuminate\View\View;
 
 class ProcurementTeamController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('procurement_teams.view'), 403);
@@ -189,6 +192,13 @@ class ProcurementTeamController extends Controller
         }
 
         $warehouseIds = collect($request->input('warehouse_ids', []))->map(fn ($id) => (int) $id)->all();
+
+        // Warehouse/branch-scoped users may only assign warehouses they can access.
+        $accessible = $this->accessibleWarehouseIds();
+        if ($accessible !== null) {
+            $warehouseIds = array_values(array_intersect($warehouseIds, $accessible === [] ? [0] : $accessible));
+        }
+
         $categoryIds = collect($request->input('category_ids', []))->map(fn ($id) => (int) $id)->all();
 
         return [$memberIds, $warehouseIds, $categoryIds];
@@ -201,7 +211,7 @@ class ProcurementTeamController extends Controller
     {
         return [
             'users' => User::query()->active()->orderBy('name')->get(['id', 'name', 'email']),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'categories' => ItemCategory::query()->active()->orderBy('name')->pluck('name', 'id'),
             'memberIds' => $team ? $team->members->pluck('id')->all() : [],
             'warehouseIds' => $team ? $team->warehouses->pluck('id')->all() : [],

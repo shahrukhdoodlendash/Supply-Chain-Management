@@ -46,7 +46,7 @@
                 <x-form-select name="access_scope" label="Access Scope" :options="$scopes" :value="$user->access_scope?->value ?? $user->access_scope" required placeholder="" />
             </div>
             <div class="col-12">
-                <div id="warehouseAccessPanel" class="mb-3 p-3 rounded border bg-light {{ old('access_scope', $user->access_scope?->value ?? $user->access_scope) === 'warehouse' ? '' : 'd-none' }}">
+                <div id="warehouseAccessPanel" class="mb-3 p-3 rounded border bg-light {{ in_array(old('access_scope', $user->access_scope?->value ?? $user->access_scope), ['warehouse', 'branch'], true) ? '' : 'd-none' }}">
                     <label class="form-label mb-2">Assigned Warehouses</label>
                     <div class="row g-2">
                         @forelse ($warehouses as $wh)
@@ -58,6 +58,7 @@
                                         name="warehouse_ids[]"
                                         value="{{ $wh->id }}"
                                         id="wh_{{ $wh->id }}"
+                                        data-wh-type="{{ $wh->type?->value ?? $wh->type }}"
                                         @checked(in_array($wh->id, old('warehouse_ids', $assignedWarehouseIds), true))
                                     >
                                     <label class="form-check-label small" for="wh_{{ $wh->id }}">{{ $wh->code }} — {{ $wh->name }}</label>

@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\WarehouseOps;
 
 use App\Enums\TransferStatus;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\StockBalance;
 use App\Models\Unit;
 use App\Models\Warehouse;
+use App\Models\WarehouseBin;
 use App\Models\WarehouseTransfer;
 use App\Services\ActivityLogger;
 use App\Services\TransferService;
@@ -18,15 +20,22 @@ use Illuminate\View\View;
 
 class TransferController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function __construct(private readonly TransferService $transfers) {}
 
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('transfers.view'), 403);
 
+        $accessibleIds = $this->accessibleWarehouseIds();
+
         $transfers = WarehouseTransfer::query()
             ->with(['sourceWarehouse', 'destinationWarehouse', 'requester', 'items.item'])
             ->withCount('items')
+            ->when($accessibleIds !== null, fn ($q) => $q->where(fn ($w) => $w
+                ->whereIn('source_warehouse_id', $accessibleIds === [] ? [0] : $accessibleIds)
+                ->orWhereIn('destination_warehouse_id', $accessibleIds === [] ? [0] : $accessibleIds)))
             ->when($request->input('search'), fn ($q, $s) => $q->where('transfer_number', 'like', "%{$s}%"))
             ->when($request->integer('source_warehouse_id'), fn ($q, $id) => $q->where('source_warehouse_id', $id))
             ->when($request->integer('destination_warehouse_id'), fn ($q, $id) => $q->where('destination_warehouse_id', $id))
@@ -38,7 +47,7 @@ class TransferController extends Controller
         return view('warehouse.transfers.index', [
             'transfers' => $transfers,
             'statuses' => TransferStatus::options(),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'filters' => $request->only(['search', 'source_warehouse_id', 'destination_warehouse_id', 'status']),
         ]);
     }
@@ -49,7 +58,7 @@ class TransferController extends Controller
 
         return view('warehouse.transfers.form', [
             'transfer' => new WarehouseTransfer,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->get(['id', 'sku', 'name']),
             'units' => Unit::query()->orderBy('name')->pluck('name', 'id'),
         ]);
@@ -58,6 +67,8 @@ class TransferController extends Controller
     public function store(Request $request, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.create'), 403);
+        $this->abortUnlessWarehouseAccess($request, $request->integer('source_warehouse_id') ?: null);
+        $this->abortUnlessWarehouseAccess($request, $request->integer('destination_warehouse_id') ?: null);
 
         $validated = $request->validate([
             'source_warehouse_id' => ['required', 'exists:warehouses,id', 'different:destination_warehouse_id'],
@@ -108,6 +119,7 @@ class TransferController extends Controller
     public function show(Request $request, WarehouseTransfer $transfer): View
     {
         abort_unless($request->user()->can('transfers.view'), 403);
+        $this->abortUnlessTransferPartyAccess($request, $transfer);
 
         $transfer->load([
             'sourceWarehouse', 'destinationWarehouse', 'requester', 'approver',
@@ -128,6 +140,7 @@ class TransferController extends Controller
     public function edit(Request $request, WarehouseTransfer $transfer): View|RedirectResponse
     {
         abort_unless($request->user()->can('transfers.create'), 403);
+        $this->abortUnlessTransferPartyAccess($request, $transfer);
 
         if (! $transfer->isEditable()) {
             return redirect()->route('warehouse.transfers.show', $transfer)->with('error', 'Only draft transfers can be edited.');
@@ -137,7 +150,7 @@ class TransferController extends Controller
 
         return view('warehouse.transfers.form', [
             'transfer' => $transfer,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->get(['id', 'sku', 'name']),
             'units' => Unit::query()->orderBy('name')->pluck('name', 'id'),
         ]);
@@ -146,6 +159,9 @@ class TransferController extends Controller
     public function update(Request $request, WarehouseTransfer $transfer): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.create'), 403);
+        $this->abortUnlessTransferPartyAccess($request, $transfer);
+        $this->abortUnlessWarehouseAccess($request, $request->integer('source_warehouse_id') ?: null);
+        $this->abortUnlessWarehouseAccess($request, $request->integer('destination_warehouse_id') ?: null);
         abort_if(! $transfer->isEditable(), 403);
 
         $validated = $request->validate([
@@ -184,6 +200,7 @@ class TransferController extends Controller
     public function submit(Request $request, WarehouseTransfer $transfer): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.create'), 403);
+        $this->abortUnlessTransferPartyAccess($request, $transfer);
         abort_unless($transfer->status === TransferStatus::Draft, 403);
 
         $transfer->update(['status' => TransferStatus::Submitted]);
@@ -194,6 +211,7 @@ class TransferController extends Controller
     public function approve(Request $request, WarehouseTransfer $transfer, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.approve'), 403);
+        $this->abortUnlessTransferPartyAccess($request, $transfer);
         abort_unless($transfer->status === TransferStatus::Submitted, 403);
 
         $transfer->update(['status' => TransferStatus::Approved, 'approved_by' => $request->user()->id]);
@@ -205,6 +223,7 @@ class TransferController extends Controller
     public function dispatch(Request $request, WarehouseTransfer $transfer): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.dispatch'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $transfer->source_warehouse_id);
 
         $this->transfers->dispatch($transfer, $request->user());
 
@@ -214,6 +233,12 @@ class TransferController extends Controller
     public function receive(Request $request, WarehouseTransfer $transfer): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.receive'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $transfer->destination_warehouse_id);
+
+        if (! empty($request->input('destination_bin_id'))) {
+            $binWarehouseId = WarehouseBin::query()->whereKey((int) $request->input('destination_bin_id'))->value('warehouse_id');
+            $this->abortUnlessWarehouseAccess($request, $binWarehouseId === null ? null : (int) $binWarehouseId);
+        }
 
         $validated = $request->validate([
             'receipts' => ['required', 'array'],
@@ -231,6 +256,7 @@ class TransferController extends Controller
     public function cancel(Request $request, WarehouseTransfer $transfer): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.create'), 403);
+        $this->abortUnlessTransferPartyAccess($request, $transfer);
 
         $this->transfers->cancel($transfer, $request->user());
 
@@ -240,6 +266,7 @@ class TransferController extends Controller
     public function destroy(Request $request, WarehouseTransfer $transfer, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('transfers.create'), 403);
+        $this->abortUnlessTransferPartyAccess($request, $transfer);
         abort_unless($transfer->status === TransferStatus::Draft, 403);
 
         $transfer->delete();
@@ -254,6 +281,7 @@ class TransferController extends Controller
     public function availableStock(Request $request, Warehouse $warehouse)
     {
         abort_unless($request->user()->can('transfers.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $warehouse->id);
 
         $rows = StockBalance::query()
             ->with(['item', 'bin.rack.zone', 'batch'])
@@ -273,5 +301,19 @@ class TransferController extends Controller
             ]);
 
         return response()->json($rows);
+    }
+
+    /**
+     * A transfer is visible/actionable when the user can access at least
+     * one of its two warehouses.
+     */
+    private function abortUnlessTransferPartyAccess(Request $request, WarehouseTransfer $transfer): void
+    {
+        $user = $request->user();
+        abort_unless(
+            $user?->canAccessWarehouse((int) $transfer->source_warehouse_id)
+                || $user?->canAccessWarehouse((int) $transfer->destination_warehouse_id),
+            403,
+        );
     }
 }

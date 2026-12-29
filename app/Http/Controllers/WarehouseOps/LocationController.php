@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\WarehouseOps;
 
 use App\Enums\BinType;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Unit;
 use App\Models\Warehouse;
@@ -18,12 +19,15 @@ use Illuminate\View\View;
 
 class LocationController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('locations.view'), 403);
 
-        $warehouses = Warehouse::query()->active()->orderBy('name')->get();
+        $warehouses = $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->get();
         $warehouseId = (int) $request->input('warehouse_id', $warehouses->first()?->id ?? 0);
+        $this->abortUnlessWarehouseAccess($request, $warehouseId ?: null);
 
         $zones = WarehouseZone::query()
             ->with(['racks.bins', 'bins'])
@@ -40,7 +44,7 @@ class LocationController extends Controller
 
         return view('warehouse.locations.form', [
             'level' => 'zone',
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'record' => new WarehouseZone,
         ]);
     }
@@ -48,6 +52,7 @@ class LocationController extends Controller
     public function storeZone(Request $request, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $this->zoneRules($request);
 
@@ -61,10 +66,11 @@ class LocationController extends Controller
     public function editZone(Request $request, WarehouseZone $zone): View
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $zone->warehouse_id);
 
         return view('warehouse.locations.form', [
             'level' => 'zone',
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'record' => $zone,
         ]);
     }
@@ -72,6 +78,8 @@ class LocationController extends Controller
     public function updateZone(Request $request, WarehouseZone $zone, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $zone->warehouse_id);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $this->zoneRules($request, $zone->id);
         $zone->update($validated);
@@ -85,6 +93,7 @@ class LocationController extends Controller
     public function destroyZone(Request $request, WarehouseZone $zone, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $zone->warehouse_id);
 
         if ($zone->isReferenced()) {
             return back()->with('error', 'Cannot delete a zone that contains racks or bins.');
@@ -100,6 +109,7 @@ class LocationController extends Controller
     public function toggleZone(Request $request, WarehouseZone $zone): JsonResponse|RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $zone->warehouse_id);
 
         $zone->update(['is_active' => ! $zone->is_active]);
 
@@ -108,9 +118,10 @@ class LocationController extends Controller
             : back()->with('success', "Zone {$zone->code} ".($zone->is_active ? 'activated' : 'deactivated').'.');
     }
 
-    public function createRack(WarehouseZone $zone): View
+    public function createRack(Request $request, WarehouseZone $zone): View
     {
         abort_unless(request()->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $zone->warehouse_id);
 
         return view('warehouse.locations.form', [
             'level' => 'rack',
@@ -122,6 +133,7 @@ class LocationController extends Controller
     public function storeRack(Request $request, WarehouseZone $zone, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $zone->warehouse_id);
 
         $validated = $request->validate([
             'code' => ['required', 'string', 'max:30', Rule::unique('warehouse_racks', 'code')->where('warehouse_zone_id', $zone->id)],
@@ -142,9 +154,10 @@ class LocationController extends Controller
             ->with('success', "Rack {$rack->code} created successfully.");
     }
 
-    public function editRack(WarehouseRack $rack): View
+    public function editRack(Request $request, WarehouseRack $rack): View
     {
         abort_unless(request()->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $rack->warehouse_id);
 
         return view('warehouse.locations.form', [
             'level' => 'rack',
@@ -156,6 +169,7 @@ class LocationController extends Controller
     public function updateRack(Request $request, WarehouseRack $rack, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $rack->warehouse_id);
 
         $validated = $request->validate([
             'code' => ['required', 'string', 'max:30', Rule::unique('warehouse_racks', 'code')->ignore($rack->id)->where('warehouse_zone_id', $rack->warehouse_zone_id)],
@@ -174,9 +188,10 @@ class LocationController extends Controller
             ->with('success', "Rack {$rack->code} updated successfully.");
     }
 
-    public function destroyRack(WarehouseRack $rack, ActivityLogger $logger): RedirectResponse
+    public function destroyRack(Request $request, WarehouseRack $rack, ActivityLogger $logger): RedirectResponse
     {
         abort_unless(request()->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $rack->warehouse_id);
 
         if ($rack->isReferenced()) {
             return back()->with('error', 'Cannot delete a rack that contains bins.');
@@ -190,9 +205,10 @@ class LocationController extends Controller
             ->with('success', "Rack {$rack->code} deleted.");
     }
 
-    public function createBin(WarehouseRack $rack): View
+    public function createBin(Request $request, WarehouseRack $rack): View
     {
         abort_unless(request()->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $rack->warehouse_id);
 
         return view('warehouse.locations.form', [
             'level' => 'bin',
@@ -212,6 +228,7 @@ class LocationController extends Controller
     public function storeBin(Request $request, WarehouseRack $rack, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $rack->warehouse_id);
 
         $validated = $this->binRules($request, $rack->id);
         $validated['code'] = strtoupper(trim($validated['code']));
@@ -227,9 +244,10 @@ class LocationController extends Controller
             ->with('success', "Bin {$bin->code} created successfully.");
     }
 
-    public function editBin(WarehouseBin $bin): View
+    public function editBin(Request $request, WarehouseBin $bin): View
     {
         abort_unless(request()->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $bin->warehouse_id);
 
         return view('warehouse.locations.form', [
             'level' => 'bin',
@@ -243,6 +261,7 @@ class LocationController extends Controller
     public function updateBin(Request $request, WarehouseBin $bin, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $bin->warehouse_id);
 
         $validated = $this->binRules($request, $bin->warehouse_rack_id, $bin->id);
         $validated['code'] = strtoupper(trim($validated['code']));
@@ -255,9 +274,10 @@ class LocationController extends Controller
             ->with('success', "Bin {$bin->code} updated successfully.");
     }
 
-    public function destroyBin(WarehouseBin $bin, ActivityLogger $logger): RedirectResponse
+    public function destroyBin(Request $request, WarehouseBin $bin, ActivityLogger $logger): RedirectResponse
     {
         abort_unless(request()->user()->can('locations.manage'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $bin->warehouse_id);
 
         if ($bin->isReferenced()) {
             return back()->with('error', 'Cannot delete a bin that contains stock or putaway history.');
@@ -277,6 +297,7 @@ class LocationController extends Controller
     public function racksForZone(Request $request, WarehouseZone $zone): JsonResponse
     {
         abort_unless($request->user()->can('locations.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $zone->warehouse_id);
 
         return response()->json(
             WarehouseRack::query()->where('warehouse_zone_id', $zone->id)->active()->orderBy('code')->get(['id', 'code', 'name'])
@@ -286,6 +307,7 @@ class LocationController extends Controller
     public function binsForRack(Request $request, WarehouseRack $rack): JsonResponse
     {
         abort_unless($request->user()->can('locations.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $rack->warehouse_id);
 
         return response()->json(
             WarehouseBin::query()->where('warehouse_rack_id', $rack->id)->active()->orderBy('code')->get(['id', 'code', 'name', 'warehouse_zone_id'])

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\WarehouseOps;
 use App\Enums\AdjustmentReason;
 use App\Enums\StockAdjustmentStatus;
 use App\Enums\StockMovementType;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\StockAdjustment;
@@ -21,11 +22,13 @@ use Illuminate\View\View;
 
 class StockAdjustmentController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('adjustments.view'), 403);
 
-        $adjustments = StockAdjustment::query()
+        $adjustments = $this->scopeQueryToAccessibleWarehouses(StockAdjustment::query())
             ->with(['warehouse', 'requester', 'approver', 'items.item'])
             ->withCount('items')
             ->when($request->integer('warehouse_id'), fn ($q, $id) => $q->where('warehouse_id', $id))
@@ -36,7 +39,7 @@ class StockAdjustmentController extends Controller
 
         return view('warehouse.adjustments.index', [
             'adjustments' => $adjustments,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'reasons' => AdjustmentReason::options(),
             'statuses' => StockAdjustmentStatus::options(),
             'filters' => $request->only(['warehouse_id', 'status']),
@@ -50,7 +53,7 @@ class StockAdjustmentController extends Controller
         return view('warehouse.adjustments.form', [
             'adjustment' => new StockAdjustment,
             'reasons' => AdjustmentReason::options(),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->pluck('name', 'id'),
         ]);
     }
@@ -58,6 +61,7 @@ class StockAdjustmentController extends Controller
     public function store(Request $request, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('adjustments.create'), 403);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $request->validate([
             'warehouse_id' => ['required', 'exists:warehouses,id'],
@@ -108,6 +112,7 @@ class StockAdjustmentController extends Controller
     public function show(Request $request, StockAdjustment $adjustment): View
     {
         abort_unless($request->user()->can('adjustments.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $adjustment->warehouse_id);
 
         $adjustment->load(['warehouse', 'requester', 'approver', 'items.item.unit', 'items.bin', 'items.batch']);
 
@@ -117,6 +122,7 @@ class StockAdjustmentController extends Controller
     public function approve(Request $request, StockAdjustment $adjustment, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('adjustments.approve'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $adjustment->warehouse_id);
 
         if ($adjustment->status !== StockAdjustmentStatus::Pending) {
             return back()->with('error', 'Only pending adjustments can be approved.');
@@ -172,6 +178,7 @@ class StockAdjustmentController extends Controller
     public function reject(Request $request, StockAdjustment $adjustment, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('adjustments.approve'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $adjustment->warehouse_id);
 
         if ($adjustment->status !== StockAdjustmentStatus::Pending) {
             return back()->with('error', 'Only pending adjustments can be rejected.');

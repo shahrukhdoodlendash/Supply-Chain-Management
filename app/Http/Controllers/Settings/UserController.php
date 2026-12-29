@@ -3,10 +3,12 @@
 namespace App\Http\Controllers\Settings;
 
 use App\Enums\AccessScope;
+use App\Enums\WarehouseType;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Services\ActivityLogger;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -79,7 +81,7 @@ class UserController extends Controller
             'role' => ['required', 'string', Rule::exists('roles', 'name')],
             'access_scope' => ['required', Rule::enum(AccessScope::class)],
             'warehouse_ids' => ['nullable', 'array'],
-            'warehouse_ids.*' => ['integer', 'exists:warehouses,id'],
+            'warehouse_ids.*' => ['integer', 'exists:warehouses,id', $this->branchWarehouseRule($request)],
             'profile_image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'is_active' => ['nullable', 'boolean'],
         ]);
@@ -106,8 +108,8 @@ class UserController extends Controller
 
         $user->syncRoles([$validated['role']]);
 
-        if ($validated['access_scope'] === AccessScope::Warehouse->value) {
-            $user->warehouses()->sync($validated['warehouse_ids'] ?? []);
+        if (in_array($validated['access_scope'], [AccessScope::Warehouse->value, AccessScope::Branch->value], true)) {
+            $user->warehouses()->sync($this->syncableWarehouseIds($request, $validated['warehouse_ids'] ?? []));
         }
 
         $logger->log('users', 'create', "Created user {$user->name} ({$user->email}) with role {$validated['role']}.", $user);
@@ -150,7 +152,7 @@ class UserController extends Controller
             'role' => ['required', 'string', Rule::exists('roles', 'name')],
             'access_scope' => ['required', Rule::enum(AccessScope::class)],
             'warehouse_ids' => ['nullable', 'array'],
-            'warehouse_ids.*' => ['integer', 'exists:warehouses,id'],
+            'warehouse_ids.*' => ['integer', 'exists:warehouses,id', $this->branchWarehouseRule($request)],
             'profile_image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'is_active' => ['nullable', 'boolean'],
         ]);
@@ -180,8 +182,8 @@ class UserController extends Controller
         $user->update($payload);
         $user->syncRoles([$validated['role']]);
 
-        if ($validated['access_scope'] === AccessScope::Warehouse->value) {
-            $user->warehouses()->sync($validated['warehouse_ids'] ?? []);
+        if (in_array($validated['access_scope'], [AccessScope::Warehouse->value, AccessScope::Branch->value], true)) {
+            $user->warehouses()->sync($this->syncableWarehouseIds($request, $validated['warehouse_ids'] ?? []));
         } else {
             $user->warehouses()->detach();
         }
@@ -189,6 +191,51 @@ class UserController extends Controller
         $logger->log('users', 'update', "Updated user {$user->name} ({$user->email}).", $user);
 
         return redirect()->route('users.index')->with('success', "User {$user->name} updated successfully.");
+    }
+
+    /**
+     * Validation rule restricting warehouse_ids to branch-type warehouses
+     * when the branch access scope is selected.
+     */
+    private function branchWarehouseRule(Request $request): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail) use ($request): void {
+            if ($request->input('access_scope') !== AccessScope::Branch->value) {
+                return;
+            }
+
+            $isBranch = Warehouse::query()
+                ->whereKey((int) $value)
+                ->where('type', WarehouseType::Branch->value)
+                ->exists();
+
+            if (! $isBranch) {
+                $fail('Branch access can only be assigned to warehouses of type Branch.');
+            }
+        };
+    }
+
+    /**
+     * Warehouse IDs safe to sync for the chosen scope. Branch scope is
+     * additionally restricted to branch-type warehouses server-side.
+     *
+     * @param  list<int|string>  $ids
+     * @return list<int>
+     */
+    private function syncableWarehouseIds(Request $request, array $ids): array
+    {
+        $ids = array_map('intval', $ids);
+
+        if ($request->input('access_scope') === AccessScope::Branch->value) {
+            $ids = Warehouse::query()
+                ->whereIn('id', $ids)
+                ->where('type', WarehouseType::Branch->value)
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+        }
+
+        return $ids;
     }
 
     public function resetPassword(Request $request, User $user, ActivityLogger $logger): RedirectResponse

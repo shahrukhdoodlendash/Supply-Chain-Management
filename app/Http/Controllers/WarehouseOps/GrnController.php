@@ -4,6 +4,7 @@ namespace App\Http\Controllers\WarehouseOps;
 
 use App\Enums\GrnStatus;
 use App\Enums\PurchaseOrderStatus;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\GoodsReceipt;
 use App\Models\PurchaseOrder;
@@ -18,6 +19,8 @@ use Illuminate\View\View;
 
 class GrnController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function __construct(private readonly ReceivingService $receiving) {}
 
     public function index(Request $request): View
@@ -27,7 +30,7 @@ class GrnController extends Controller
         $search = trim((string) $request->input('search', ''));
         $status = $request->input('status');
 
-        $grns = GoodsReceipt::query()
+        $grns = $this->scopeQueryToAccessibleWarehouses(GoodsReceipt::query())
             ->with(['supplier', 'warehouse', 'purchaseOrder', 'receiver'])
             ->withCount('items')
             ->withSum('items as received_total', 'received_quantity')
@@ -52,7 +55,7 @@ class GrnController extends Controller
         return view('warehouse.grn.index', [
             'grns' => $grns,
             'statuses' => GrnStatus::options(),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'suppliers' => Supplier::query()->active()->orderBy('name')->pluck('name', 'id'),
             'filters' => $request->only(['search', 'status', 'warehouse_id', 'supplier_id', 'date_from', 'date_to']),
         ]);
@@ -70,6 +73,8 @@ class GrnController extends Controller
                 ->with(['supplier', 'warehouse', 'items.item.unit', 'items'])
                 ->where('status', PurchaseOrderStatus::Submitted)
                 ->findOrFail($request->integer('purchase_order_id'));
+
+            $this->abortUnlessWarehouseAccess($request, (int) $purchaseOrder->warehouse_id);
 
             $poItems = $purchaseOrder->items->map(function ($poItem) {
                 return [
@@ -89,14 +94,17 @@ class GrnController extends Controller
                 ->where('status', PurchaseOrderStatus::Submitted)
                 ->orderByDesc('order_date')
                 ->limit(200)
-                ->get(),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+                ->get()
+                ->filter(fn (PurchaseOrder $po) => $request->user()->canAccessWarehouse((int) $po->warehouse_id)),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
         ]);
     }
 
     public function store(Request $request, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('grn.create'), 403);
+
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $request->validate([
             'purchase_order_id' => ['required', 'exists:purchase_orders,id'],
@@ -116,6 +124,8 @@ class GrnController extends Controller
 
         $po = PurchaseOrder::query()->with('items.item.unit')->findOrFail($validated['purchase_order_id']);
 
+        $this->abortUnlessWarehouseAccess($request, (int) $po->warehouse_id);
+
         $grn = $this->receiving->createDraft($po, $validated, $validated['items'], $request->user());
 
         return redirect()->route('warehouse.grn.show', $grn)
@@ -125,6 +135,7 @@ class GrnController extends Controller
     public function show(Request $request, GoodsReceipt $grn): View
     {
         abort_unless($request->user()->can('grn.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
 
         $grn->load([
             'supplier', 'warehouse', 'purchaseOrder.items.item.unit', 'receiver',
@@ -137,6 +148,7 @@ class GrnController extends Controller
     public function edit(Request $request, GoodsReceipt $grn): View
     {
         abort_unless($request->user()->can('grn.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
 
         abort_unless($grn->status === GrnStatus::Draft, 403);
 
@@ -152,13 +164,14 @@ class GrnController extends Controller
                 'existing' => $grn->items->firstWhere('purchase_order_item_id', $poItem->id),
             ]),
             'eligiblePos' => collect(),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
         ]);
     }
 
     public function update(Request $request, GoodsReceipt $grn): RedirectResponse
     {
         abort_unless($request->user()->can('grn.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
         abort_unless($grn->status === GrnStatus::Draft, 403);
 
         $validated = $request->validate([
@@ -217,6 +230,7 @@ class GrnController extends Controller
     public function confirm(Request $request, GoodsReceipt $grn, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('grn.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
 
         $this->receiving->confirm($grn, $request->user());
 
@@ -226,6 +240,7 @@ class GrnController extends Controller
     public function cancel(Request $request, GoodsReceipt $grn): RedirectResponse
     {
         abort_unless($request->user()->can('grn.cancel'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
 
         $validated = $request->validate(['reason' => ['nullable', 'string', 'max:500']]);
 
@@ -237,6 +252,7 @@ class GrnController extends Controller
     public function destroy(Request $request, GoodsReceipt $grn): RedirectResponse
     {
         abort_unless($request->user()->can('grn.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $grn->warehouse_id);
         abort_unless($grn->status === GrnStatus::Draft, 403);
 
         $grn->delete();

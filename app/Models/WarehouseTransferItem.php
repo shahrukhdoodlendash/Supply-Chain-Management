@@ -24,6 +24,7 @@ class WarehouseTransferItem extends Model
         'received_quantity',
         'shortage_quantity',
         'damaged_quantity',
+        'rejected_quantity',
     ];
 
     /**
@@ -37,6 +38,7 @@ class WarehouseTransferItem extends Model
             'received_quantity' => 'decimal:3',
             'shortage_quantity' => 'decimal:3',
             'damaged_quantity' => 'decimal:3',
+            'rejected_quantity' => 'decimal:3',
         ];
     }
 
@@ -82,6 +84,6 @@ class WarehouseTransferItem extends Model
 
     public function inTransitQuantity(): float
     {
-        return max(0.0, (float) $this->dispatched_quantity - (float) $this->received_quantity - (float) $this->shortage_quantity - (float) $this->damaged_quantity);
+        return max(0.0, (float) $this->dispatched_quantity - (float) $this->received_quantity - (float) $this->shortage_quantity - (float) $this->damaged_quantity - (float) $this->rejected_quantity);
     }
 }

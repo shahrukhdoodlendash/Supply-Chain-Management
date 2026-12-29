@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\WarehouseOps;
 
 use App\Enums\GrnStatus;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\GoodsReceiptItem;
 use App\Models\Putaway;
@@ -17,6 +18,8 @@ use Illuminate\View\View;
 
 class PutawayController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function __construct(
         private readonly PutawayService $putaway,
         private readonly QcService $qc,
@@ -30,10 +33,13 @@ class PutawayController extends Controller
         abort_unless($request->user()->can('putaway.view'), 403);
 
         $warehouseId = $request->integer('warehouse_id') ?: null;
+        $this->abortUnlessWarehouseAccess($request, $warehouseId);
+        $accessibleIds = $this->accessibleWarehouseIds();
 
         $rows = GoodsReceiptItem::query()
             ->with(['item.unit', 'goodsReceipt.warehouse', 'batch', 'putaways.bin'])
             ->whereHas('goodsReceipt', fn ($q) => $q->where('status', '!=', GrnStatus::Cancelled->value))
+            ->when($accessibleIds !== null, fn ($q) => $q->whereHas('goodsReceipt', fn ($g) => $g->whereIn('warehouse_id', $accessibleIds === [] ? [0] : $accessibleIds)))
             ->when($warehouseId, fn ($q) => $q->whereHas('goodsReceipt', fn ($g) => $g->where('warehouse_id', $warehouseId)))
             ->orderByDesc('id')
             ->get()
@@ -50,7 +56,7 @@ class PutawayController extends Controller
 
         return view('warehouse.putaway.index', [
             'rows' => $rows,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'warehouseId' => $warehouseId,
         ]);
     }
@@ -59,12 +65,16 @@ class PutawayController extends Controller
     {
         abort_unless($request->user()->can('putaway.execute'), 403);
 
+        $receiptItem->loadMissing('goodsReceipt');
+        $this->abortUnlessWarehouseAccess($request, (int) $receiptItem->goodsReceipt->warehouse_id);
+
         $validated = $request->validate([
             'warehouse_bin_id' => ['required', 'exists:warehouse_bins,id'],
             'quantity' => ['required', 'numeric', 'gt:0'],
         ]);
 
         $bin = WarehouseBin::query()->findOrFail($validated['warehouse_bin_id']);
+        $this->abortUnlessWarehouseAccess($request, (int) $bin->warehouse_id);
 
         $this->putaway->putaway($receiptItem, $bin, (float) $validated['quantity'], $request->user());
 
@@ -76,7 +86,7 @@ class PutawayController extends Controller
     {
         abort_unless($request->user()->can('putaway.view'), 403);
 
-        $putaways = Putaway::query()
+        $putaways = $this->scopeQueryToAccessibleWarehouses(Putaway::query())
             ->with(['item.unit', 'warehouse', 'bin.rack.zone', 'batch', 'creator'])
             ->when($request->integer('warehouse_id'), fn ($q, $id) => $q->where('warehouse_id', $id))
             ->latest('putaway_at')
@@ -85,7 +95,7 @@ class PutawayController extends Controller
 
         return view('warehouse.putaway.history', [
             'putaways' => $putaways,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'warehouseId' => $request->integer('warehouse_id') ?: null,
         ]);
     }
@@ -96,6 +106,7 @@ class PutawayController extends Controller
     public function binsForWarehouse(Request $request, Warehouse $warehouse)
     {
         abort_unless($request->user()->can('putaway.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $warehouse->id);
 
         return WarehouseBin::query()
             ->where('warehouse_id', $warehouse->id)

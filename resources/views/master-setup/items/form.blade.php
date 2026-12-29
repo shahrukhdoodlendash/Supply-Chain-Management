@@ -30,7 +30,7 @@
                 <x-form-select name="category_id" label="Item Category" :options="$categories" :value="$item->category_id" required placeholder="Select category" />
             </div>
             <div class="col-md-4">
-                <x-form-select name="unit_id" label="Base Unit of Measure" :options="$units" :value="$item->unit_id" required placeholder="Select base unit" />
+                <x-form-select name="unit_id" label="Base Unit of Measure" :options="$stockUnits" :value="$item->unit_id" required placeholder="Select base unit" />
             </div>
             <div class="col-md-4">
                 <x-form-select name="classification" label="Item Classification" :options="$classifications" :value="$item->classification?->value ?? $item->classification" required placeholder="" />

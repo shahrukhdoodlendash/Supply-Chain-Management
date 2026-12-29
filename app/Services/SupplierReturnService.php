@@ -19,6 +19,7 @@ class SupplierReturnService
     public function __construct(
         private readonly StockLedgerService $ledger,
         private readonly ActivityLogger $logger,
+        private readonly UnitConversionService $units,
     ) {}
 
     /**
@@ -26,7 +27,11 @@ class SupplierReturnService
      */
     public function returnable(int $itemId, int $warehouseId, ?int $binId = null, ?int $batchId = null): float
     {
-        return $this->ledger->available($itemId, $warehouseId, $binId, $batchId);
+        if ($binId !== null) {
+            return $this->ledger->availableAtLocation($itemId, $warehouseId, $binId, $batchId, true);
+        }
+
+        return $this->ledger->availableInWarehouse($itemId, $warehouseId, $batchId, true);
     }
 
     /**
@@ -46,23 +51,60 @@ class SupplierReturnService
                     continue;
                 }
 
+                // Balances are maintained in the item's stock (base) unit,
+                // so availability checks and allocation run in base units.
+                // The return document keeps its transaction unit; ledger
+                // lines are posted in stock units to avoid double conversion.
+                $stockUnitId = (int) $item->item->unit_id;
+                $qtyBase = (float) $this->units->toBase(
+                    $item->item,
+                    $item->unit_id !== null ? (int) $item->unit_id : null,
+                    $qty,
+                )['base_quantity'];
+
                 $available = $this->returnable($item->item_id, $return->warehouse_id, $item->warehouse_bin_id, $item->inventory_batch_id);
 
-                if ($qty > $available + 0.0001) {
+                if ($qtyBase > $available + 0.0001) {
                     throw ValidationException::withMessages([
                         'items' => "Insufficient stock to return for item {$item->item->sku} (available: {$available}).",
                     ]);
                 }
 
-                $lines[] = [
-                    'item_id' => $item->item_id,
-                    'unit_id' => $item->unit_id,
-                    'quantity' => $qty,
-                    'bucket' => StockLedgerService::BUCKET_ON_HAND,
-                    'direction' => 'out',
-                    'warehouse_bin_id' => $item->warehouse_bin_id,
-                    'inventory_batch_id' => $item->inventory_batch_id,
-                ];
+                // Allocate across actual balance rows so ledger 'out' lines
+                // decrement the same locations/batches availability used.
+                $allocated = 0.0;
+
+                foreach ($this->ledger->allocatableBalances(
+                    $item->item_id, $return->warehouse_id, $item->warehouse_bin_id, $item->inventory_batch_id,
+                ) as $balance) {
+                    if ($qtyBase - $allocated <= 0.0001) {
+                        break;
+                    }
+
+                    $take = min($qtyBase - $allocated, $balance->availableQuantity());
+
+                    if ($take <= 0.0001) {
+                        continue;
+                    }
+
+                    $lines[] = [
+                        'item_id' => $item->item_id,
+                        'unit_id' => $stockUnitId,
+                        'quantity' => $take,
+                        'bucket' => StockLedgerService::BUCKET_ON_HAND,
+                        'direction' => 'out',
+                        'warehouse_bin_id' => $balance->warehouse_bin_id,
+                        'inventory_batch_id' => $balance->inventory_batch_id,
+                    ];
+
+                    $allocated += $take;
+                }
+
+                if ($allocated + 0.0001 < $qtyBase) {
+                    throw ValidationException::withMessages([
+                        'items' => "Insufficient allocatable stock to return for item {$item->item->sku}.",
+                    ]);
+                }
             }
 
             if ($lines === []) {

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\WarehouseOps;
 
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\InventoryBatch;
 use App\Models\Item;
@@ -13,11 +14,13 @@ use Illuminate\View\View;
 
 class BatchController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('batches.view'), 403);
 
-        $batches = InventoryBatch::query()
+        $batches = $this->scopeQueryToAccessibleWarehouses(InventoryBatch::query())
             ->with(['item.unit', 'supplier', 'warehouse', 'goodsReceiptItem.goodsReceipt'])
             ->when($request->input('search'), function ($q, $s): void {
                 $q->where('batch_number', 'like', "%{$s}%")
@@ -44,7 +47,7 @@ class BatchController extends Controller
         return view('warehouse.batches.index', [
             'batches' => $batches,
             'qtys' => $qtys,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'items' => Item::query()->active()->orderBy('sku')->limit(500)->pluck('name', 'id'),
             'filters' => $request->only(['search', 'warehouse_id', 'item_id', 'expiry']),
         ]);
@@ -53,6 +56,7 @@ class BatchController extends Controller
     public function show(Request $request, InventoryBatch $batch): View
     {
         abort_unless($request->user()->can('batches.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $batch->warehouse_id);
 
         $batch->load(['item.unit', 'supplier', 'warehouse', 'goodsReceiptItem.goodsReceipt.purchaseOrder', 'goodsReceiptItem.goodsReceipt.supplier']);
 

@@ -3,12 +3,15 @@
 namespace App\Services;
 
 use App\Enums\StockMovementType;
+use App\Models\Item;
 use App\Models\StockBalance;
 use App\Models\StockMovement;
 use App\Models\StockMovementItem;
 use App\Models\Warehouse;
 use App\Models\WarehouseBin;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -31,6 +34,8 @@ class StockLedgerService
     public const BUCKET_RESERVED = 'reserved';
 
     public const BUCKET_QC_HOLD = 'qc_hold';
+
+    public function __construct(private readonly UnitConversionService $units) {}
 
     /**
      * Record a stock movement and apply its effects to balances.
@@ -110,6 +115,12 @@ class StockLedgerService
 
     /**
      * Available (pickable) quantity for an item at a warehouse/bin/batch.
+     *
+     * NOTE: legacy point-lookup — returns the balance of the single row
+     * matching the exact bin/batch dimensions (null matches only the
+     * unlocated row). New code should use the explicit aggregate methods
+     * below: availableInWarehouse(), availableAtLocation(),
+     * availableInBatch().
      */
     public function available(int $itemId, int $warehouseId, ?int $binId = null, ?int $batchId = null): float
     {
@@ -121,6 +132,85 @@ class StockLedgerService
             ->first();
 
         return $balance ? $balance->availableQuantity() : 0.0;
+    }
+
+    /**
+     * Available quantity across ALL storage locations in a warehouse.
+     * Optionally restricted to a single batch.
+     */
+    public function availableInWarehouse(int $itemId, int $warehouseId, ?int $batchId = null, bool $excludeUnavailable = false): float
+    {
+        return $this->availableQuery($itemId, $warehouseId, null, $batchId, $excludeUnavailable);
+    }
+
+    /**
+     * Available quantity at one specific bin (optionally one batch).
+     */
+    public function availableAtLocation(int $itemId, int $warehouseId, int $binId, ?int $batchId = null, bool $excludeUnavailable = false): float
+    {
+        return $this->availableQuery($itemId, $warehouseId, $binId, $batchId, $excludeUnavailable);
+    }
+
+    /**
+     * Available quantity for one batch across all locations in a warehouse.
+     */
+    public function availableInBatch(int $itemId, int $warehouseId, int $batchId, bool $excludeUnavailable = false): float
+    {
+        return $this->availableQuery($itemId, $warehouseId, null, $batchId, $excludeUnavailable);
+    }
+
+    /**
+     * Balance rows with available stock, for allocating outbound quantities
+     * across locations/batches. Deterministically ordered by bin then batch.
+     *
+     * @return Collection<int, StockBalance>
+     */
+    public function allocatableBalances(int $itemId, int $warehouseId, ?int $binId = null, ?int $batchId = null, bool $excludeUnavailable = true)
+    {
+        return StockBalance::query()
+            ->where('item_id', $itemId)
+            ->where('warehouse_id', $warehouseId)
+            ->when($binId !== null, fn ($q) => $q->where('warehouse_bin_id', $binId))
+            ->when($batchId !== null, fn ($q) => $q->where('inventory_batch_id', $batchId))
+            ->when($excludeUnavailable, function ($q): void {
+                $q->where(fn ($w) => $w->whereNull('inventory_batch_id')->orWhereHas('batch', function ($b): void {
+                    $b->where('status', 'active')
+                        ->where(fn ($e) => $e->whereNull('expires_at')->orWhere('expires_at', '>=', now()->toDateString()));
+                }))
+                    ->where(fn ($w) => $w->whereNull('warehouse_bin_id')->orWhereHas('bin', fn ($b) => $b->where('is_active', true)));
+            })
+            ->orderBy('warehouse_bin_id')
+            ->orderBy('inventory_batch_id')
+            ->get()
+            ->filter(fn (StockBalance $b) => $b->availableQuantity() > 0.0001)
+            ->values();
+    }
+
+    /**
+     * SUM(on_hand - reserved) over matching balance rows. When
+     * $excludeUnavailable is true, rows backed by expired batches,
+     * non-active batches or inactive bins are skipped.
+     */
+    private function availableQuery(int $itemId, int $warehouseId, ?int $binId, ?int $batchId, bool $excludeUnavailable): float
+    {
+        $query = StockBalance::query()
+            ->where('item_id', $itemId)
+            ->where('warehouse_id', $warehouseId)
+            ->when($binId !== null, fn ($q) => $q->where('warehouse_bin_id', $binId))
+            ->when($batchId !== null, fn ($q) => $q->where('inventory_batch_id', $batchId));
+
+        if ($excludeUnavailable) {
+            $query
+                ->where(fn ($q) => $q->whereNull('inventory_batch_id')->orWhereHas('batch', function ($b): void {
+                    $b->where('status', 'active')
+                        ->where(fn ($e) => $e->whereNull('expires_at')->orWhere('expires_at', '>=', now()->toDateString()));
+                }))
+                ->where(fn ($q) => $q->whereNull('warehouse_bin_id')->orWhereHas('bin', fn ($b) => $b->where('is_active', true)));
+        }
+
+        $row = $query->selectRaw('COALESCE(SUM(on_hand_quantity - reserved_quantity), 0) AS available')->first();
+
+        return (float) ($row->available ?? 0);
     }
 
     /**
@@ -153,16 +243,24 @@ class StockLedgerService
     private function applyLine(StockMovement $movement, array $line): void
     {
         $itemId = (int) $line['item_id'];
-        $quantity = (float) $line['quantity'];
+        $quantity = $this->decimalString($line['quantity'] ?? '0');
         $bucket = $line['bucket'] ?? self::BUCKET_ON_HAND;
         $direction = $line['direction'] ?? 'in';
         $binId = $line['warehouse_bin_id'] ?? null;
         $batchId = $line['inventory_batch_id'] ?? null;
         $warehouseId = (int) $movement->warehouse_id;
 
-        if ($quantity <= 0) {
+        if (bccomp($quantity, '0', 6) <= 0) {
             throw ValidationException::withMessages(['quantity' => 'Stock movement quantities must be positive.']);
         }
+
+        // Normalize the transaction quantity into the item's stock unit.
+        // Balances are always maintained in base units; the document's
+        // original quantity/unit is preserved on the movement line.
+        $item = Item::query()->findOrFail($itemId);
+        $conversion = $this->units->toBase($item, isset($line['unit_id']) ? (int) $line['unit_id'] : null, $quantity);
+        $baseQuantity = $conversion['base_quantity'];
+        $unitId = $conversion['unit_id'];
 
         if (! in_array($bucket, [self::BUCKET_ON_HAND, self::BUCKET_RESERVED, self::BUCKET_QC_HOLD], true)) {
             throw ValidationException::withMessages(['bucket' => 'Invalid stock bucket.']);
@@ -178,27 +276,51 @@ class StockLedgerService
 
         $balance = $this->lockBalance($itemId, $warehouseId, $binId, $batchId);
 
-        $delta = $direction === 'in' ? $quantity : -$quantity;
-        $newValue = (float) $balance->{$column} + $delta;
+        $delta = $direction === 'in' ? $baseQuantity : bcmul($baseQuantity, '-1', 4);
+        $newValue = bcadd($this->decimalString((string) $balance->{$column}), $delta, 4);
 
-        if ($newValue < -0.0001) {
-            throw ValidationException::withMessages([
-                'quantity' => "Insufficient {$bucket} stock for item #{$itemId} (available: {$balance->{$column}}).",
-            ]);
+        if (bccomp($newValue, '0', 4) < 0) {
+            if (bccomp($newValue, '-0.0001', 4) < 0) {
+                throw ValidationException::withMessages([
+                    'quantity' => "Insufficient {$bucket} stock for item #{$itemId} (available: {$balance->{$column}}).",
+                ]);
+            }
+
+            $newValue = '0.0000';
         }
 
-        $balance->{$column} = max(0.0, $newValue);
+        $balance->{$column} = $newValue;
         $balance->save();
 
         StockMovementItem::create([
             'stock_movement_id' => $movement->id,
             'item_id' => $itemId,
-            'unit_id' => $line['unit_id'] ?? null,
+            'unit_id' => $unitId,
             'warehouse_id' => $warehouseId,
             'warehouse_bin_id' => $binId,
             'inventory_batch_id' => $batchId,
-            'quantity' => $delta,
+            'quantity' => $direction === 'in' ? $quantity : bcmul($quantity, '-1', 6),
+            'base_quantity' => $delta,
         ]);
+    }
+
+    /**
+     * Normalize a quantity input to a plain decimal string so all ledger
+     * arithmetic stays in bcmath (no PHP float as source of truth).
+     */
+    private function decimalString(mixed $value): string
+    {
+        if (is_int($value)) {
+            return (string) $value;
+        }
+
+        if (is_float($value)) {
+            return rtrim(rtrim(sprintf('%.6F', $value), '0'), '.');
+        }
+
+        $value = trim((string) $value);
+
+        return $value === '' ? '0' : $value;
     }
 
     private function lockBalance(int $itemId, int $warehouseId, ?int $binId, ?int $batchId): StockBalance
@@ -216,15 +338,33 @@ class StockLedgerService
                 return $existing;
             }
 
-            return StockBalance::create([
-                'item_id' => $itemId,
-                'warehouse_id' => $warehouseId,
-                'warehouse_bin_id' => $binId,
-                'inventory_batch_id' => $batchId,
-                'on_hand_quantity' => 0,
-                'reserved_quantity' => 0,
-                'qc_hold_quantity' => 0,
-            ]);
+            try {
+                return StockBalance::create([
+                    'item_id' => $itemId,
+                    'warehouse_id' => $warehouseId,
+                    'warehouse_bin_id' => $binId,
+                    'inventory_batch_id' => $batchId,
+                    'on_hand_quantity' => 0,
+                    'reserved_quantity' => 0,
+                    'qc_hold_quantity' => 0,
+                ]);
+            } catch (QueryException $e) {
+                // A concurrent transaction inserted the same logical balance
+                // between our check and insert. The unique index on the
+                // generated key columns rejects the duplicate — re-read the
+                // winner's row under lock instead of failing the movement.
+                if ($e->getCode() !== '23000') {
+                    throw $e;
+                }
+
+                return StockBalance::query()
+                    ->where('item_id', $itemId)
+                    ->where('warehouse_id', $warehouseId)
+                    ->when($binId === null, fn ($q) => $q->whereNull('warehouse_bin_id'), fn ($q) => $q->where('warehouse_bin_id', $binId))
+                    ->when($batchId === null, fn ($q) => $q->whereNull('inventory_batch_id'), fn ($q) => $q->where('inventory_batch_id', $batchId))
+                    ->lockForUpdate()
+                    ->firstOrFail();
+            }
         });
     }
 

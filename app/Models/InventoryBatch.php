@@ -20,6 +20,7 @@ class InventoryBatch extends Model
         'item_id',
         'supplier_id',
         'goods_receipt_item_id',
+        'transfer_in_item_id',
         'warehouse_id',
         'manufactured_at',
         'expires_at',
@@ -79,6 +80,14 @@ class InventoryBatch extends Model
     public function goodsReceiptItem(): BelongsTo
     {
         return $this->belongsTo(GoodsReceiptItem::class);
+    }
+
+    /**
+     * @return BelongsTo<TransferInItem, $this>
+     */
+    public function transferInItem(): BelongsTo
+    {
+        return $this->belongsTo(TransferInItem::class);
     }
 
     /**

@@ -1,6 +1,14 @@
 <?php
 
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\BranchOps\AllocationController;
+use App\Http\Controllers\BranchOps\AttachmentController;
+use App\Http\Controllers\BranchOps\BranchController;
+use App\Http\Controllers\BranchOps\BranchDemandController;
+use App\Http\Controllers\BranchOps\DemandChangeController;
+use App\Http\Controllers\BranchOps\DemandTemplateController;
+use App\Http\Controllers\BranchOps\StockDisputeController;
+use App\Http\Controllers\BranchOps\TransferInController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\MasterSetup\CityController;
 use App\Http\Controllers\MasterSetup\CurrencyController;
@@ -234,6 +242,111 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::post('returns/{return}/cancel', [SupplierReturnController::class, 'cancel'])->name('returns.cancel');
         Route::post('returns/{return}/replacements', [SupplierReturnController::class, 'storeReplacement'])->name('returns.replacements.store');
         Route::delete('returns/{return}', [SupplierReturnController::class, 'destroy'])->name('returns.destroy');
+    });
+
+    // Branch Operations
+    Route::prefix('branches')->name('branches.')->group(function (): void {
+        Route::get('/', [BranchController::class, 'index'])->name('index');
+        Route::get('create', [BranchController::class, 'create'])->name('create');
+        Route::post('/', [BranchController::class, 'store'])->name('store');
+        Route::get('{branch}', [BranchController::class, 'show'])->name('show');
+        Route::get('{branch}/edit', [BranchController::class, 'edit'])->name('edit');
+        Route::put('{branch}', [BranchController::class, 'update'])->name('update');
+        Route::patch('{branch}/toggle-status', [BranchController::class, 'toggleStatus'])->name('toggle-status');
+        Route::post('{branch}/employees', [BranchController::class, 'assignEmployee'])->name('employees.store');
+        Route::delete('{branch}/employees/{user}', [BranchController::class, 'removeEmployee'])->name('employees.destroy');
+        Route::delete('{branch}', [BranchController::class, 'destroy'])->name('destroy');
+    });
+
+    // Demand Templates & Branch Demands (branch operations)
+    Route::prefix('demand-templates')->name('demand-templates.')->group(function (): void {
+        Route::get('/', [DemandTemplateController::class, 'index'])->name('index');
+        Route::get('create', [DemandTemplateController::class, 'create'])->name('create');
+        Route::post('/', [DemandTemplateController::class, 'store'])->name('store');
+        Route::get('{demandTemplate}/edit', [DemandTemplateController::class, 'edit'])->name('edit');
+        Route::put('{demandTemplate}', [DemandTemplateController::class, 'update'])->name('update');
+        Route::patch('{demandTemplate}/toggle-status', [DemandTemplateController::class, 'toggleStatus'])->name('toggle-status');
+        Route::delete('{demandTemplate}', [DemandTemplateController::class, 'destroy'])->name('destroy');
+    });
+
+    Route::prefix('branch-demands')->name('branch-demands.')->group(function (): void {
+        Route::get('/', [BranchDemandController::class, 'index'])->name('index');
+        Route::get('create', [BranchDemandController::class, 'create'])->name('create');
+        Route::post('/', [BranchDemandController::class, 'store'])->name('store');
+        Route::get('api/templates/{demandTemplate}/lines', [BranchDemandController::class, 'templateLines'])->name('api.template-lines');
+        Route::get('{branchDemand}', [BranchDemandController::class, 'show'])->name('show');
+        Route::get('{branchDemand}/edit', [BranchDemandController::class, 'edit'])->name('edit');
+        Route::put('{branchDemand}', [BranchDemandController::class, 'update'])->name('update');
+        Route::post('{branchDemand}/submit', [BranchDemandController::class, 'submit'])->name('submit');
+        Route::delete('{branchDemand}', [BranchDemandController::class, 'destroy'])->name('destroy');
+    });
+
+    // Allocations (branch operations — Stage 5b-i draft/submission only)
+    Route::prefix('allocations')->name('allocations.')->group(function (): void {
+        Route::get('/', [AllocationController::class, 'index'])->name('index');
+        Route::get('create', [AllocationController::class, 'create'])->name('create');
+        Route::post('/', [AllocationController::class, 'store'])->name('store');
+        Route::get('api/demands/{branchDemand}/lines', [AllocationController::class, 'demandLines'])->name('api.demand-lines');
+        Route::get('api/availability', [AllocationController::class, 'availability'])->name('api.availability');
+        Route::get('{allocation}', [AllocationController::class, 'show'])->name('show');
+        Route::get('{allocation}/edit', [AllocationController::class, 'edit'])->name('edit');
+        Route::put('{allocation}', [AllocationController::class, 'update'])->name('update');
+        Route::post('{allocation}/submit', [AllocationController::class, 'submit'])->name('submit');
+        Route::post('{allocation}/approve', [AllocationController::class, 'approve'])->name('approve');
+        Route::post('{allocation}/reject', [AllocationController::class, 'reject'])->name('reject');
+        Route::delete('{allocation}', [AllocationController::class, 'destroy'])->name('destroy');
+    });
+
+    // Demand change requests (branch operations — Stage 5b-iii)
+    Route::prefix('demand-changes')->name('demand-changes.')->group(function (): void {
+        Route::get('/', [DemandChangeController::class, 'index'])->name('index');
+        Route::get('create', [DemandChangeController::class, 'create'])->name('create');
+        Route::post('/', [DemandChangeController::class, 'store'])->name('store');
+        Route::get('{demandChange}', [DemandChangeController::class, 'show'])->name('show');
+        Route::post('{demandChange}/approve', [DemandChangeController::class, 'approve'])->name('approve');
+        Route::post('{demandChange}/reject', [DemandChangeController::class, 'reject'])->name('reject');
+    });
+
+    // Transfer In (branch receiving)
+    Route::prefix('transfer-in')->name('transfer-in.')->group(function (): void {
+        Route::get('/', [TransferInController::class, 'index'])->name('index');
+        Route::get('create', [TransferInController::class, 'create'])->name('create');
+        Route::post('/', [TransferInController::class, 'store'])->name('store');
+        Route::get('{transferIn}', [TransferInController::class, 'show'])->name('show');
+        Route::get('{transferIn}/edit', [TransferInController::class, 'edit'])->name('edit');
+        Route::put('{transferIn}', [TransferInController::class, 'update'])->name('update');
+        Route::post('{transferIn}/submit', [TransferInController::class, 'submit'])->name('submit');
+        Route::get('{transferIn}/verify', [TransferInController::class, 'verifyForm'])->name('verify-form');
+        Route::post('{transferIn}/verify', [TransferInController::class, 'verify'])->name('verify');
+        Route::post('{transferIn}/cancel', [TransferInController::class, 'cancel'])->name('cancel');
+        Route::delete('{transferIn}', [TransferInController::class, 'destroy'])->name('destroy');
+
+        // Lookup APIs
+        Route::get('api/items', [TransferInController::class, 'itemSearch'])->name('api.items');
+        Route::get('api/branches/{branch}/transfers', [TransferInController::class, 'eligibleTransfers'])->name('api.transfers');
+        Route::get('api/branches/{branch}/bins', [TransferInController::class, 'branchBins'])->name('api.bins');
+        Route::get('api/transfers/{transfer}/lines', [TransferInController::class, 'transferLines'])->name('api.transfer-lines');
+    });
+
+    // Stock Disputes (branch operations)
+    Route::prefix('stock-disputes')->name('stock-disputes.')->group(function (): void {
+        Route::get('/', [StockDisputeController::class, 'index'])->name('index');
+        Route::get('create', [StockDisputeController::class, 'create'])->name('create');
+        Route::post('/', [StockDisputeController::class, 'store'])->name('store');
+        Route::get('{stockDispute}', [StockDisputeController::class, 'show'])->name('show');
+        Route::post('{stockDispute}/assign', [StockDisputeController::class, 'assign'])->name('assign');
+        Route::post('{stockDispute}/priority', [StockDisputeController::class, 'updatePriority'])->name('priority');
+        Route::post('{stockDispute}/status', [StockDisputeController::class, 'updateStatus'])->name('status');
+        Route::post('{stockDispute}/notes', [StockDisputeController::class, 'storeNote'])->name('notes.store');
+        Route::post('{stockDispute}/resolve', [StockDisputeController::class, 'resolve'])->name('resolve');
+        Route::post('{stockDispute}/close', [StockDisputeController::class, 'close'])->name('close');
+    });
+
+    // Private attachments (evidence) — polymorphic parents
+    Route::prefix('attachments')->name('attachments.')->group(function (): void {
+        Route::post('{parentType}/{parentId}', [AttachmentController::class, 'store'])->whereNumber('parentId')->name('store');
+        Route::get('{attachment}/download', [AttachmentController::class, 'download'])->name('download');
+        Route::delete('{attachment}', [AttachmentController::class, 'destroy'])->name('destroy');
     });
 
     // System Settings

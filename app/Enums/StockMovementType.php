@@ -11,6 +11,7 @@ enum StockMovementType: string
     case StockAdjustment = 'stock_adjustment';
     case TransferOut = 'transfer_out';
     case TransferIn = 'transfer_in';
+    case ManualReceipt = 'manual_receipt';
     case SupplierReturn = 'supplier_return';
     case Reservation = 'reservation';
     case ReservationRelease = 'reservation_release';
@@ -27,6 +28,7 @@ enum StockMovementType: string
             self::StockAdjustment => 'Stock Adjustment',
             self::TransferOut => 'Transfer Out',
             self::TransferIn => 'Transfer In',
+            self::ManualReceipt => 'Manual Receipt',
             self::SupplierReturn => 'Supplier Return',
             self::Reservation => 'Stock Reservation',
             self::ReservationRelease => 'Reservation Release',

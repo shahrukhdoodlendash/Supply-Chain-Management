@@ -48,7 +48,7 @@
                 <dd class="col-sm-8"><span class="scm-badge scm-badge-primary">{{ $user->roles->first()?->name ?? 'None' }}</span></dd>
                 <dt class="col-sm-4 text-muted">Access Scope</dt>
                 <dd class="col-sm-8">{{ $user->access_scope?->label() }}</dd>
-                @if ($user->access_scope?->value === 'warehouse')
+                @if (in_array($user->access_scope?->value, ['warehouse', 'branch'], true))
                     <dt class="col-sm-4 text-muted">Assigned Warehouses</dt>
                     <dd class="col-sm-8">
                         @forelse ($user->warehouses as $wh)

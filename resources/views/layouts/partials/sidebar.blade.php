@@ -18,6 +18,13 @@
         || auth()->user()->can('suppliers.view')
         || auth()->user()->can('purchase_orders.view');
     $warehouseOpen = request()->routeIs('warehouse.*');
+    $branchOpen = request()->routeIs('branches.*', 'demand-templates.*', 'branch-demands.*', 'transfer-in.*', 'stock-disputes.*', 'attachments.*');
+    $canBranch = auth()->user()->can('branches.view')
+        || auth()->user()->can('demand_templates.view')
+        || auth()->user()->can('branch_demands.view')
+        || auth()->user()->can('transfer_in.view')
+        || auth()->user()->can('stock_disputes.view')
+        || auth()->user()->can('disputes.view');
     $canWarehouse = auth()->user()->can('grn.view')
         || auth()->user()->can('qc.view')
         || auth()->user()->can('qc_templates.manage')
@@ -184,6 +191,47 @@
             </div>
         @endif
 
+        @if ($canBranch)
+            <div class="scm-nav-label">Branch Operations</div>
+            <button
+                class="scm-nav-link"
+                type="button"
+                data-bs-toggle="collapse"
+                data-bs-target="#navBranchOps"
+                aria-expanded="{{ $branchOpen ? 'true' : 'false' }}"
+                aria-controls="navBranchOps"
+            >
+                <i class="bi bi-shop"></i>
+                <span>Branch Operations</span>
+                <i class="bi bi-chevron-down scm-nav-chevron"></i>
+            </button>
+            <div class="collapse {{ $branchOpen ? 'show' : '' }}" id="navBranchOps">
+                <div class="scm-submenu">
+                    @can('branches.view')
+                        <a href="{{ route('branches.index') }}" class="scm-nav-link {{ request()->routeIs('branches.*') ? 'active' : '' }}">Branches</a>
+                    @endcan
+                    @can('demand_templates.view')
+                        <a href="{{ route('demand-templates.index') }}" class="scm-nav-link {{ request()->routeIs('demand-templates.*') ? 'active' : '' }}">Demand Templates</a>
+                    @endcan
+                    @can('branch_demands.view')
+                        <a href="{{ route('branch-demands.index') }}" class="scm-nav-link {{ request()->routeIs('branch-demands.*') ? 'active' : '' }}">Branch Demands</a>
+                    @endcan
+                    @can('allocations.view')
+                        <a href="{{ route('allocations.index') }}" class="scm-nav-link {{ request()->routeIs('allocations.*') ? 'active' : '' }}">Allocation Approvals</a>
+                    @endcan
+                    @can('demand_changes.view')
+                        <a href="{{ route('demand-changes.index') }}" class="scm-nav-link {{ request()->routeIs('demand-changes.*') ? 'active' : '' }}">Amendment / Cancellation</a>
+                    @endcan
+                    @can('transfer_in.view')
+                        <a href="{{ route('transfer-in.index') }}" class="scm-nav-link {{ request()->routeIs('transfer-in.*') ? 'active' : '' }}">Transfer In</a>
+                    @endcan
+                    @can('stock_disputes.view')
+                        <a href="{{ route('stock-disputes.index') }}" class="scm-nav-link {{ request()->routeIs('stock-disputes.*') ? 'active' : '' }}">Stock Disputes</a>
+                    @endcan
+                </div>
+            </div>
+        @endif
+
         @if ($canSettings)
             <div class="scm-nav-label">Administration</div>
             <button
@@ -219,6 +267,6 @@
 
     <div class="px-3 py-2 border-top text-muted small">
         <div class="fw-medium text-dark text-truncate">{{ $siteSettings['system_name'] ?? 'Supply Chain Management' }}</div>
-        <div>Phase 3 &middot; Warehouse Operations</div>
+        <div>Phase 4 &middot; Branch Operations</div>
     </div>
 </aside>

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Procurement;
 
 use App\Enums\PurchaseOrderStatus;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Currency;
 use App\Models\Item;
@@ -23,6 +24,8 @@ use Illuminate\View\View;
 
 class PurchaseOrderController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('purchase_orders.view'), 403);
@@ -38,7 +41,7 @@ class PurchaseOrderController extends Controller
         $dateTo = $request->input('date_to');
         $createdBy = $request->input('created_by');
 
-        $orders = PurchaseOrder::query()
+        $orders = $this->scopeQueryToAccessibleWarehouses(PurchaseOrder::query())
             ->with(['supplier', 'warehouse', 'procurementTeam', 'currency', 'creator'])
             ->withCount('items')
             ->withSum('items as total_quantity', 'quantity')
@@ -66,7 +69,7 @@ class PurchaseOrderController extends Controller
             'scope' => $scope,
             'statuses' => PurchaseOrderStatus::options(),
             'suppliers' => Supplier::query()->orderBy('name')->pluck('name', 'id'),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'teams' => ProcurementTeam::query()->active()->orderBy('name')->pluck('name', 'id'),
             'creators' => User::query()->orderBy('name')->pluck('name', 'id'),
             'filters' => compact('search', 'supplierId', 'warehouseId', 'teamId', 'status', 'dateFrom', 'dateTo', 'createdBy'),
@@ -90,6 +93,7 @@ class PurchaseOrderController extends Controller
     public function store(Request $request, PoNumberGeneratorService $numbers, PurchaseOrderService $service, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('purchase_orders.create'), 403);
+        $this->abortUnlessRequestWarehouseAccess($request);
 
         $validated = $this->validateOrder($request);
         $lines = $this->validateLines($request);
@@ -109,6 +113,7 @@ class PurchaseOrderController extends Controller
     public function show(Request $request, PurchaseOrder $purchaseOrder): View
     {
         abort_unless($request->user()->can('purchase_orders.view'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $purchaseOrder->warehouse_id);
 
         $purchaseOrder->load([
             'supplier',
@@ -129,6 +134,7 @@ class PurchaseOrderController extends Controller
     public function edit(Request $request, PurchaseOrder $purchaseOrder): View
     {
         abort_unless($request->user()->can('purchase_orders.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $purchaseOrder->warehouse_id);
         abort_unless($purchaseOrder->isDraft(), 403, 'Only draft purchase orders can be edited.');
 
         $purchaseOrder->load('items.item', 'items.unit');
@@ -153,6 +159,8 @@ class PurchaseOrderController extends Controller
     public function update(Request $request, PurchaseOrder $purchaseOrder, PurchaseOrderService $service, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('purchase_orders.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $purchaseOrder->warehouse_id);
+        $this->abortUnlessRequestWarehouseAccess($request);
         abort_unless($purchaseOrder->isDraft(), 403, 'Only draft purchase orders can be edited.');
 
         $validated = $this->validateOrder($request);
@@ -169,6 +177,7 @@ class PurchaseOrderController extends Controller
     public function duplicate(Request $request, PurchaseOrder $purchaseOrder, PoNumberGeneratorService $numbers, PurchaseOrderService $service, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('purchase_orders.duplicate'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $purchaseOrder->warehouse_id);
 
         $purchaseOrder->load('items');
 
@@ -210,6 +219,7 @@ class PurchaseOrderController extends Controller
     public function submit(Request $request, PurchaseOrder $purchaseOrder, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('purchase_orders.submit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $purchaseOrder->warehouse_id);
         abort_unless($purchaseOrder->isDraft(), 403, 'Only draft purchase orders can be submitted.');
         abort_unless($purchaseOrder->items()->exists(), 422, 'Cannot submit a purchase order without items.');
 
@@ -229,6 +239,7 @@ class PurchaseOrderController extends Controller
     public function destroy(Request $request, PurchaseOrder $purchaseOrder, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('purchase_orders.delete'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $purchaseOrder->warehouse_id);
         abort_unless($purchaseOrder->isDraft(), 403, 'Only draft purchase orders can be deleted.');
 
         $poNumber = $purchaseOrder->po_number;
@@ -308,7 +319,7 @@ class PurchaseOrderController extends Controller
     {
         return [
             'suppliers' => Supplier::query()->active()->orderBy('name')->pluck('name', 'id'),
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'teams' => ProcurementTeam::query()->active()->orderBy('name')->pluck('name', 'id'),
             'currencies' => Currency::query()->active()->orderBy('code')->pluck('code', 'id'),
             'items' => Item::query()->active()->with('unit')->orderBy('name')->limit(1000)->get(['id', 'name', 'sku', 'unit_id']),

@@ -87,7 +87,7 @@
                         <td><span class="scm-badge scm-badge-primary">{{ $user->roles->first()?->name ?? 'None' }}</span></td>
                         <td class="small">
                             {{ $user->access_scope?->label() }}
-                            @if ($user->access_scope?->value === 'warehouse' && $user->warehouses->isNotEmpty())
+                            @if (in_array($user->access_scope?->value, ['warehouse', 'branch'], true) && $user->warehouses->isNotEmpty())
                                 <div class="text-muted" style="font-size:0.74rem;">{{ $user->warehouses->pluck('code')->join(', ') }}</div>
                             @endif
                         </td>

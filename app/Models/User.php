@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\AccessScope;
+use App\Enums\WarehouseType;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -93,6 +94,45 @@ class User extends Authenticatable
     public function isSuperAdmin(): bool
     {
         return $this->hasRole('Super Admin');
+    }
+
+    /**
+     * Warehouse IDs this user may access, or null for unrestricted
+     * (organization-wide) access. Branch-scoped users are limited to
+     * assigned warehouses of type "branch"; warehouse-scoped users to
+     * all assigned warehouses.
+     *
+     * @return list<int>|null
+     */
+    public function accessibleWarehouseIds(): ?array
+    {
+        // access_scope is NOT NULL DEFAULT 'organization' in the database,
+        // but a freshly created (not yet refreshed) model instance can hold
+        // null. Treat null the same as Organization, matching the DB default.
+        if ($this->access_scope === null || $this->access_scope === AccessScope::Organization) {
+            return null;
+        }
+
+        return $this->warehouses()
+            ->when($this->access_scope === AccessScope::Branch, fn ($q) => $q->where('warehouses.type', WarehouseType::Branch->value))
+            ->pluck('warehouses.id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+    }
+
+    /**
+     * Whether the user may access the given warehouse. A null warehouse
+     * id means "no warehouse context" and is always allowed.
+     */
+    public function canAccessWarehouse(?int $warehouseId): bool
+    {
+        if ($warehouseId === null) {
+            return true;
+        }
+
+        $ids = $this->accessibleWarehouseIds();
+
+        return $ids === null || in_array($warehouseId, $ids, true);
     }
 
     public function getProfileImageUrlAttribute(): ?string

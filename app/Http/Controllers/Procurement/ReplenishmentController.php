@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Procurement;
 use App\Enums\PurchaseOrderStatus;
 use App\Enums\ReplenishmentPriority;
 use App\Enums\ReplenishmentStatus;
+use App\Http\Controllers\Concerns\AuthorizesWarehouseAccess;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\ItemCategory;
@@ -23,6 +24,8 @@ use Illuminate\View\View;
 
 class ReplenishmentController extends Controller
 {
+    use AuthorizesWarehouseAccess;
+
     public function index(Request $request): View
     {
         abort_unless($request->user()->can('replenishment.view'), 403);
@@ -35,7 +38,7 @@ class ReplenishmentController extends Controller
         $status = $request->input('status');
         $supplierId = $request->input('supplier_id');
 
-        $suggestions = ReplenishmentSuggestion::query()
+        $suggestions = $this->scopeQueryToAccessibleWarehouses(ReplenishmentSuggestion::query())
             ->with(['item.category', 'item.unit', 'warehouse', 'preferredSupplier', 'procurementTeam', 'purchaseOrder'])
             ->when($search !== '', function ($query) use ($search): void {
                 $query->whereHas('item', function ($sub) use ($search): void {
@@ -56,7 +59,7 @@ class ReplenishmentController extends Controller
 
         return view('procurement.replenishment.index', [
             'suggestions' => $suggestions,
-            'warehouses' => Warehouse::query()->active()->orderBy('name')->pluck('name', 'id'),
+            'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
             'categories' => ItemCategory::query()->active()->orderBy('name')->pluck('name', 'id'),
             'items' => Item::query()->active()->orderBy('name')->limit(500)->get(['id', 'name', 'sku'])->mapWithKeys(fn (Item $i) => [$i->id => "{$i->name} ({$i->sku})"]),
             'suppliers' => Supplier::query()->active()->orderBy('name')->pluck('name', 'id'),
@@ -79,6 +82,7 @@ class ReplenishmentController extends Controller
     public function update(Request $request, ReplenishmentSuggestion $suggestion, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('replenishment.edit'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $suggestion->warehouse_id);
         abort_unless($suggestion->status === ReplenishmentStatus::Pending, 422, 'Only pending suggestions can be edited.');
 
         $validated = $request->validate([
@@ -99,6 +103,7 @@ class ReplenishmentController extends Controller
     public function dismiss(Request $request, ReplenishmentSuggestion $suggestion, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('replenishment.dismiss'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $suggestion->warehouse_id);
         abort_unless($suggestion->status === ReplenishmentStatus::Pending, 422, 'Only pending suggestions can be dismissed.');
 
         $validated = $request->validate([
@@ -119,6 +124,7 @@ class ReplenishmentController extends Controller
     public function restore(Request $request, ReplenishmentSuggestion $suggestion, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($request->user()->can('replenishment.dismiss'), 403);
+        $this->abortUnlessWarehouseAccess($request, (int) $suggestion->warehouse_id);
         abort_unless($suggestion->status === ReplenishmentStatus::Dismissed, 422, 'Only dismissed suggestions can be restored.');
 
         $suggestion->update([
@@ -148,7 +154,9 @@ class ReplenishmentController extends Controller
             ->whereIn('id', $validated['suggestion_ids'])
             ->where('status', ReplenishmentStatus::Pending)
             ->with(['item', 'warehouse'])
-            ->get();
+            ->get()
+            ->filter(fn (ReplenishmentSuggestion $s) => $request->user()->canAccessWarehouse((int) $s->warehouse_id))
+            ->values();
 
         if ($suggestions->isEmpty()) {
             return back()->with('error', 'No pending suggestions selected.');

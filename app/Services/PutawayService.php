@@ -51,7 +51,7 @@ class PutawayService
         }
 
         return DB::transaction(function () use ($receiptItem, $bin, $quantity, $user, $grn): Putaway {
-            $batch = $receiptItem->batch;
+            $batch = $receiptItem->resolveBatch();
 
             // qc_hold -> on_hand at the destination bin
             $this->ledger->record(

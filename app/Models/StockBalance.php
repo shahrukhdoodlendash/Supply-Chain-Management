@@ -25,14 +25,27 @@ class StockBalance extends Model
     ];
 
     /**
+     * bin_key / batch_key mirror the nullable dimensions with a 0 sentinel
+     * so the composite unique index is NULL-safe. They are derived — never
+     * fill them directly.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (StockBalance $balance): void {
+            $balance->bin_key = $balance->warehouse_bin_id ?? 0;
+            $balance->batch_key = $balance->inventory_batch_id ?? 0;
+        });
+    }
+
+    /**
      * @return array<string, string>
      */
     protected function casts(): array
     {
         return [
-            'on_hand_quantity' => 'decimal:3',
-            'reserved_quantity' => 'decimal:3',
-            'qc_hold_quantity' => 'decimal:3',
+            'on_hand_quantity' => 'decimal:4',
+            'reserved_quantity' => 'decimal:4',
+            'qc_hold_quantity' => 'decimal:4',
         ];
     }
 

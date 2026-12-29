@@ -136,7 +136,7 @@ class QcService
             ]);
 
             if ($rejected > 0) {
-                $batch = $receiptItem->batch;
+                $batch = $receiptItem->resolveBatch();
 
                 $this->ledger->record(
                     StockMovementType::QcRejection,

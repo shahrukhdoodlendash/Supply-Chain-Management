@@ -160,13 +160,25 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    // Access scope conditional warehouse panel on user forms
+    // Access scope conditional warehouse panel on user forms.
+    // Warehouse scope may assign any warehouse; branch scope is limited
+    // to warehouses of type "branch" (matching rows carry data-wh-type).
     const scopeSelect = document.getElementById('access_scope');
     const warehousePanel = document.getElementById('warehouseAccessPanel');
 
     if (scopeSelect && warehousePanel) {
         const syncScopeVisibility = () => {
-            warehousePanel.classList.toggle('d-none', scopeSelect.value !== 'warehouse');
+            const scoped = ['warehouse', 'branch'].includes(scopeSelect.value);
+            warehousePanel.classList.toggle('d-none', !scoped);
+
+            warehousePanel.querySelectorAll('[data-wh-type]').forEach((el) => {
+                const col = el.closest('.col-md-6');
+                const allowed = scopeSelect.value === 'warehouse' || el.dataset.whType === 'branch';
+                if (col) {
+                    col.classList.toggle('d-none', !allowed);
+                }
+                el.disabled = !allowed;
+            });
         };
         scopeSelect.addEventListener('change', syncScopeVisibility);
         syncScopeVisibility();
