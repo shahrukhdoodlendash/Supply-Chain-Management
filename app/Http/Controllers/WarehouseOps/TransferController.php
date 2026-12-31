@@ -59,7 +59,7 @@ class TransferController extends Controller
         return view('warehouse.transfers.form', [
             'transfer' => new WarehouseTransfer,
             'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
-            'items' => Item::query()->active()->orderBy('sku')->limit(500)->get(['id', 'sku', 'name']),
+            'items' => Item::query()->active()->orderBy('sku')->limit(500)->get(['id', 'sku', 'name'])->keyBy('id'),
             'units' => Unit::query()->orderBy('name')->pluck('name', 'id'),
         ]);
     }
@@ -151,7 +151,7 @@ class TransferController extends Controller
         return view('warehouse.transfers.form', [
             'transfer' => $transfer,
             'warehouses' => $this->scopeWarehouseOptionsQuery(Warehouse::query()->active()->orderBy('name'))->pluck('name', 'id'),
-            'items' => Item::query()->active()->orderBy('sku')->limit(500)->get(['id', 'sku', 'name']),
+            'items' => Item::query()->active()->orderBy('sku')->limit(500)->get(['id', 'sku', 'name'])->keyBy('id'),
             'units' => Unit::query()->orderBy('name')->pluck('name', 'id'),
         ]);
     }

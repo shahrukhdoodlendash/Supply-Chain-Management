@@ -255,6 +255,7 @@ class TransferInController extends Controller
             'ti' => $transferIn,
             'canOverride' => $request->user()->can('transfer_in.verify_override'),
             'canOverReceive' => $request->user()->can('transfer_in.over_receive'),
+            'canReceiveExpired' => $request->user()->can('transfer_in.receive_expired'),
         ]);
     }
 
@@ -267,7 +268,14 @@ class TransferInController extends Controller
         $validated = $request->validate([
             'over_receive_reasons' => ['nullable', 'array'],
             'over_receive_reasons.*' => ['nullable', 'string', 'max:500'],
+            'expiry_exception_reasons' => ['nullable', 'array'],
+            'expiry_exception_reasons.*' => ['nullable', 'string', 'max:500'],
         ]);
+
+        // Merge expiry exception reasons into the data array for the service.
+        if (! empty($validated['expiry_exception_reasons'])) {
+            $validated['expiry_exception_reasons'] = $validated['expiry_exception_reasons'];
+        }
 
         $ti = $this->transferIns->verify(
             $transferIn,
@@ -275,6 +283,7 @@ class TransferInController extends Controller
             $validated,
             $user->can('transfer_in.verify_override'),
             $user->can('transfer_in.over_receive'),
+            $user->can('transfer_in.receive_expired'),
         );
 
         if ($request->expectsJson()) {

@@ -109,8 +109,31 @@ document.addEventListener('DOMContentLoaded', function () {
             }
 
             event.preventDefault();
-            confirmForm.setAttribute('action', trigger.getAttribute('data-confirm-action'));
-            confirmMethod.value = trigger.getAttribute('data-confirm-method') || 'DELETE';
+
+            const triggerForm = trigger.tagName === 'FORM' ? trigger : trigger.closest('form');
+            const actionUrl = trigger.getAttribute('data-confirm-action')
+                || (triggerForm ? triggerForm.getAttribute('action') : null)
+                || trigger.getAttribute('href')
+                || '';
+
+            // Mirror the source form's fields so required payload inputs
+            // (e.g. expiry exception reason) are not lost on confirm.
+            confirmForm.querySelectorAll('[data-scm-cloned]').forEach((el) => el.remove());
+            if (triggerForm) {
+                triggerForm.querySelectorAll('input[name], select[name], textarea[name]').forEach((field) => {
+                    if (!field.name || ['_token', '_method'].includes(field.name) || ['submit', 'button', 'image', 'file'].includes(field.type)) {
+                        return;
+                    }
+                    const clone = field.cloneNode();
+                    clone.setAttribute('data-scm-cloned', '1');
+                    confirmForm.insertBefore(clone, confirmMethod);
+                });
+            }
+
+            confirmForm.setAttribute('action', actionUrl);
+            confirmMethod.value = trigger.getAttribute('data-confirm-method')
+                || (triggerForm ? triggerForm.querySelector('input[name="_method"]')?.value : null)
+                || 'DELETE';
             confirmTitle.textContent = trigger.getAttribute('data-confirm-title') || 'Confirm Action';
             confirmMessage.textContent = trigger.getAttribute('data-confirm-message') || 'Are you sure you want to proceed?';
             confirmBtn.textContent = trigger.getAttribute('data-confirm-button') || 'Confirm';

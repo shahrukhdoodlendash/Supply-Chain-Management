@@ -157,7 +157,7 @@ class TransferService
     /**
      * Receive (part of) a dispatched/in-transit transfer at destination.
      *
-     * @param  array<int, array{received:float, shortage?:float, damaged?:float}>  $receipts  keyed by transfer item id
+     * @param  array<int, array{received:float, shortage?:float, damaged?:float, expiry_exception_reason?:string}>  $receipts  keyed by transfer item id
      */
     public function receive(WarehouseTransfer $transfer, array $receipts, User $user, ?int $binId = null): WarehouseTransfer
     {
@@ -174,6 +174,7 @@ class TransferService
 
         return DB::transaction(function () use ($transfer, $receipts, $user, $binId): WarehouseTransfer {
             $lines = [];
+            $expiredLines = [];
             $allComplete = true;
 
             foreach ($transfer->items as $item) {
@@ -194,17 +195,33 @@ class TransferService
                     ]);
                 }
 
+                // Recheck expiry at receipt time - stock may have expired in transit.
+                $batch = $item->batch;
+                $isExpired = $batch !== null && $batch->expiryDatePassed();
+
+                if ($isExpired && $received > 0) {
+                    $expiredLines[] = [
+                        'item' => $item->item->sku,
+                        'batch' => $batch->batch_number,
+                        'expires_at' => $batch->expires_at?->toDateString(),
+                        'quantity' => $received,
+                    ];
+                }
+
                 $item->received_quantity = (float) $item->received_quantity + $received;
                 $item->shortage_quantity = (float) $item->shortage_quantity + $shortage;
                 $item->damaged_quantity = (float) $item->damaged_quantity + $damaged;
                 $item->save();
 
                 if ($received > 0) {
+                    // Expired stock goes to qc_hold, normal stock to on_hand.
+                    $bucket = $isExpired ? StockLedgerService::BUCKET_QC_HOLD : StockLedgerService::BUCKET_ON_HAND;
+
                     $lines[] = [
                         'item_id' => $item->item_id,
                         'unit_id' => $item->unit_id,
                         'quantity' => $received,
-                        'bucket' => StockLedgerService::BUCKET_ON_HAND,
+                        'bucket' => $bucket,
                         'direction' => 'in',
                         'warehouse_bin_id' => $binId,
                         'inventory_batch_id' => $item->inventory_batch_id,
@@ -216,13 +233,39 @@ class TransferService
                 }
             }
 
+            // Check expiry authorization for expired lines.
+            if ($expiredLines !== []) {
+                $summary = collect($expiredLines)
+                    ->map(fn (array $l) => "{$l['item']} (batch {$l['batch']}, expiry {$l['expires_at']}, qty {$l['quantity']})")
+                    ->implode('; ');
+
+                if (! $user->can('transfers.receive_expired')) {
+                    throw ValidationException::withMessages([
+                        'expiry' => "Expired batch(es) cannot be received without the transfers.receive_expired permission: {$summary}.",
+                    ]);
+                }
+
+                $reason = $receipts[array_key_first($receipts)]['expiry_exception_reason'] ?? null;
+
+                if (trim((string) $reason) === '') {
+                    throw ValidationException::withMessages([
+                        'expiry_exception_reason' => 'A reason is required to receive expired batch(es).',
+                    ]);
+                }
+            }
+
             if ($lines !== []) {
+                $message = "Transfer {$transfer->transfer_number} received.";
+                if ($expiredLines !== []) {
+                    $message .= ' Contains expired batch(es) received under expiry exception.';
+                }
+
                 $this->ledger->record(
                     StockMovementType::TransferIn,
                     $transfer->destination_warehouse_id,
                     $lines,
                     $transfer,
-                    "Transfer {$transfer->transfer_number} received.",
+                    $message,
                     $user->id,
                 );
             }
@@ -232,6 +275,13 @@ class TransferService
             $transfer->save();
 
             $this->logger->log('transfers', 'receive', "Received transfer {$transfer->transfer_number}.", $transfer);
+
+            if ($expiredLines !== []) {
+                $this->logger->log('transfers', 'receive_expired', "Received transfer {$transfer->transfer_number} with expired batch(es): ".collect($expiredLines)->map(fn (array $l) => "{$l['item']}/{$l['batch']}")->implode(', ').'.', $transfer, [
+                    'reason' => $reason,
+                    'expired_lines' => $expiredLines,
+                ]);
+            }
 
             return $transfer->fresh('items');
         });

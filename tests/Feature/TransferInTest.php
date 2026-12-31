@@ -120,9 +120,9 @@ function tiBranchStock(int $itemId, int $branchId): float
         ->sum('on_hand_quantity');
 }
 
-function tiVerify(TransferIn $ti, User $user, array $data = [], bool $override = true, bool $overReceive = true): TransferIn
+function tiVerify(TransferIn $ti, User $user, array $data = [], bool $override = true, bool $overReceive = true, bool $canReceiveExpired = true): TransferIn
 {
-    return app(TransferInService::class)->verify($ti, $user, $data, $override, $overReceive);
+    return app(TransferInService::class)->verify($ti, $user, $data, $override, $overReceive, $canReceiveExpired);
 }
 
 // ---------------------------------------------------------------------
@@ -514,19 +514,26 @@ it('requires override permission for expired batches and incorrect items', funct
     $otherItem = tiItem();
     $service = app(TransferInService::class);
 
-    // Expired batch
+    // Expired batch - requires receive_expired permission and expiry_exception_reason
     [$transfer] = tiTransfer($this->source, $this->branch, $item, 10);
     $ti = $service->createForTransfer($transfer, $this->admin);
     $ti->items->first()->update([
         'physical_quantity' => 10, 'accepted_quantity' => 10,
         'expires_at' => now()->subDay()->toDateString(),
-        'discrepancy_note' => 'expired but sellable per supplier',
+        'expiry_exception_reason' => 'authorized expired receipt',
     ]);
     $ti = $service->submit($ti->fresh(), $this->admin);
 
-    expect(fn () => tiVerify($ti, $this->admin, [], false, true))->toThrow(ValidationException::class);
-    tiVerify($ti->fresh(), $this->admin, [], true, true);
-    expect(tiBranchStock($item->id, $this->branch->id))->toBe(10.0);
+    // Without receive_expired - should fail
+    expect(fn () => tiVerify($ti, $this->admin, [], true, true, false))->toThrow(ValidationException::class);
+    // With receive_expired - should succeed
+    tiVerify($ti->fresh(), $this->admin, [], true, true, true);
+
+    // Expired stock goes to qc_hold, not on_hand
+    $qcHold = StockBalance::where('item_id', $item->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->sum('qc_hold_quantity');
+    expect((float) $qcHold)->toBe(10.0);
 
     // Incorrect item — posts the RECEIVED item, not the expected one
     [$transfer2] = tiTransfer($this->source, $this->branch, $item, 10);
@@ -542,7 +549,33 @@ it('requires override permission for expired batches and incorrect items', funct
     tiVerify($ti2->fresh(), $this->admin, [], true, true);
 
     expect(tiBranchStock($otherItem->id, $this->branch->id))->toBe(10.0);
-    expect(tiBranchStock($item->id, $this->branch->id))->toBe(10.0); // from first TI
+    // First TI had expired batch - stock goes to qc_hold not on_hand
+    $qcHold = StockBalance::where('item_id', $item->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->sum('qc_hold_quantity');
+    expect((float) $qcHold)->toBe(10.0);
+});
+
+it('does not require an expiry override for a batch expiring today', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'EXP-TODAY', 'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->toDateString(),
+        'received_quantity' => 50, 'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update(['physical_quantity' => 10, 'accepted_quantity' => 10]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // The expiry date is the last valid day — no override or note needed.
+    tiVerify($ti, $this->admin, [], false, true);
+
+    expect(tiBranchStock($item->id, $this->branch->id))->toBe(10.0);
 });
 
 it('flags batch mismatch against the source batch as an override', function (): void {
@@ -568,6 +601,360 @@ it('flags batch mismatch against the source batch as an override', function (): 
 
     expect(InventoryBatch::where('warehouse_id', $this->branch->id)
         ->where('batch_number', 'DIFFERENT-BATCH')->exists())->toBeTrue();
+});
+
+// ---------------------------------------------------------------------
+// Expiry Enforcement (Stage 6B-ii)
+// ---------------------------------------------------------------------
+
+it('expired receipt without either permission is blocked', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-BLOCKED',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // No permissions - should fail
+    expect(fn () => tiVerify($ti, $this->admin, [], false, true, false))
+        ->toThrow(ValidationException::class, 'transfer_in.receive_expired');
+});
+
+it('verify_override alone cannot authorize expired receipt', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-OVERRIDE-ONLY',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        'expiry_exception_reason' => 'Authorized',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // With verify_override but without receive_expired - should fail
+    expect(fn () => tiVerify($ti, $this->admin, [], true, true, false))
+        ->toThrow(ValidationException::class, 'transfer_in.receive_expired');
+});
+
+it('receive_expired alone can authorize expired receipt with reason', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-EXP-ONLY',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        'expiry_exception_reason' => 'Authorized expired receipt',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // With receive_expired but without verify_override - should succeed for expiry
+    tiVerify($ti, $this->admin, [], false, true, true);
+
+    $qcHold = StockBalance::where('item_id', $item->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->sum('qc_hold_quantity');
+    expect((float) $qcHold)->toBe(10.0);
+});
+
+it('expiry permission without expiry reason is blocked', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-NO-REASON',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        // No expiry_exception_reason
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // With receive_expired but no reason - should fail
+    expect(fn () => tiVerify($ti, $this->admin, [], false, true, true))
+        ->toThrow(ValidationException::class, 'expiry exception reason');
+});
+
+it('discrepancy permission alone still authorizes only legitimate discrepancy overrides', function (): void {
+    $item = tiItem();
+    $otherItem = tiItem();
+    $service = app(TransferInService::class);
+
+    // Incorrect item - discrepancy override should still work
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10);
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        'received_item_id' => $otherItem->id,
+        'discrepancy_note' => 'warehouse picked wrong item',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // With verify_override but without receive_expired - should succeed for discrepancy
+    tiVerify($ti, $this->admin, [], true, true, false);
+
+    expect(tiBranchStock($otherItem->id, $this->branch->id))->toBe(10.0);
+});
+
+it('expiry permission does not authorize discrepancy overrides', function (): void {
+    $item = tiItem();
+    $otherItem = tiItem();
+    $service = app(TransferInService::class);
+
+    // Incorrect item - should require verify_override, not receive_expired
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10);
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        'received_item_id' => $otherItem->id,
+        'expiry_exception_reason' => 'Authorized',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // With receive_expired but without verify_override - should fail
+    expect(fn () => tiVerify($ti, $this->admin, [], false, true, true))
+        ->toThrow(ValidationException::class, 'transfer_in.verify_override');
+});
+
+it('both permissions allow both independent operations when their respective reasons are supplied', function (): void {
+    $item = tiItem();
+    $otherItem = tiItem();
+    $service = app(TransferInService::class);
+
+    // Expired batch with incorrect item - requires BOTH permissions
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10);
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_item_id' => $otherItem->id,
+        'expiry_exception_reason' => 'Authorized expired receipt',
+        'discrepancy_note' => 'Incorrect item received',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // With both permissions - should succeed
+    tiVerify($ti, $this->admin, [], true, true, true);
+
+    // Expired stock goes to qc_hold
+    $qcHold = StockBalance::where('item_id', $otherItem->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->sum('qc_hold_quantity');
+    expect((float) $qcHold)->toBe(10.0);
+});
+
+it('receives expired batch with authorization into qc_hold', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-EXPIRED-QC',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        'expiry_exception_reason' => 'Authorized expired receipt per supplier agreement',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    tiVerify($ti, $this->admin, [], true, true, true);
+
+    // Expired stock should be in qc_hold, not on_hand
+    $qcHold = StockBalance::where('item_id', $item->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->where('inventory_batch_id', '!=', null)
+        ->sum('qc_hold_quantity');
+
+    $onHand = StockBalance::where('item_id', $item->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->where('inventory_batch_id', '!=', null)
+        ->sum('on_hand_quantity');
+
+    expect((float) $qcHold)->toBe(10.0);
+    expect((float) $onHand)->toBe(0.0);
+});
+
+it('expired batch quantity never increases branch on_hand', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-NO-ONHAND',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 10,
+        'expiry_exception_reason' => 'Authorized',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    tiVerify($ti, $this->admin, [], true, true, true);
+
+    $onHand = StockBalance::where('item_id', $item->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->where('inventory_batch_id', '!=', null)
+        ->sum('on_hand_quantity');
+
+    expect((float) $onHand)->toBe(0.0);
+});
+
+it('batch expires while in transit - receipt-time check routes to qc_hold', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-IN-TRANSIT',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->addDays(5)->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update(['physical_quantity' => 10, 'accepted_quantity' => 10]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    // Travel past expiry date
+    $this->travel(10)->days();
+
+    $ti->items->first()->update([
+        'expiry_exception_reason' => 'Expired in transit, authorized receipt',
+    ]);
+
+    tiVerify($ti, $this->admin, [], true, true, true);
+
+    $qcHold = StockBalance::where('item_id', $item->id)
+        ->where('warehouse_id', $this->branch->id)
+        ->where('inventory_batch_id', '!=', null)
+        ->sum('qc_hold_quantity');
+
+    expect((float) $qcHold)->toBe(10.0);
+});
+
+it('partial accepted quantities with expiry remain correct', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-PARTIAL-EXP',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update([
+        'physical_quantity' => 10,
+        'accepted_quantity' => 7,
+        'damaged_quantity' => 2,
+        'rejected_quantity' => 1,
+        'expiry_exception_reason' => 'Partial authorized',
+        'discrepancy_note' => 'Partial authorized',
+    ]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    tiVerify($ti, $this->admin, [], true, true, true);
+
+    $tiLine = $ti->fresh()->items->first();
+    expect((float) $tiLine->accepted_quantity)->toBe(7.0);
+    expect((float) $tiLine->damaged_quantity)->toBe(2.0);
+    expect((float) $tiLine->rejected_quantity)->toBe(1.0);
+});
+
+it('transaction rollback prevents partial receipt on expiry validation failure', function (): void {
+    $item = tiItem();
+    $sourceBatch = InventoryBatch::create([
+        'batch_number' => 'TI-ROLLBACK-EXP',
+        'item_id' => $item->id,
+        'warehouse_id' => $this->source->id,
+        'expires_at' => now()->subDay()->toDateString(),
+        'received_quantity' => 50,
+        'status' => 'active',
+    ]);
+
+    [$transfer] = tiTransfer($this->source, $this->branch, $item, 10, ['inventory_batch_id' => $sourceBatch->id]);
+    $service = app(TransferInService::class);
+
+    $ti = $service->createForTransfer($transfer, $this->admin);
+    $ti->items->first()->update(['physical_quantity' => 10, 'accepted_quantity' => 10]);
+    $ti = $service->submit($ti->fresh(), $this->admin);
+
+    $movementCount = StockMovement::count();
+
+    // No receive_expired permission - should fail and rollback
+    expect(fn () => tiVerify($ti, $this->admin, [], true, true, false))
+        ->toThrow(ValidationException::class);
+
+    // Verify rollback: no new movements, TI status unchanged
+    expect(StockMovement::count())->toBe($movementCount);
+    expect($ti->fresh()->status)->toBe(TransferInStatus::Submitted);
 });
 
 // ---------------------------------------------------------------------

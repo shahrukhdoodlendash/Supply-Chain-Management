@@ -30,7 +30,7 @@ class PickSuggestionService
             ->where('reserved_quantity', '<', DB::raw('on_hand_quantity'))
             ->get()
             ->filter(function (StockBalance $b): bool {
-                if ($b->batch && ($b->batch->status !== 'active' || $b->batch->isExpired())) {
+                if ($b->batch && ($b->batch->status !== 'active' || $b->batch->expiryDatePassed())) {
                     return false;
                 }
 

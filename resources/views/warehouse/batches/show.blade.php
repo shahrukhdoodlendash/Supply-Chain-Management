@@ -11,7 +11,7 @@
 @section('content')
 <x-page-header :title="$batch->batch_number" :description="$batch->item->sku.' — '.$batch->item->name">
     <x-slot:actions>
-        @if ($batch->isExpired())
+        @if ($batch->expiryDatePassed())
             <span class="scm-badge scm-badge-danger">Expired</span>
         @elseif ($batch->expires_at && $batch->daysToExpiry() <= 30)
             <span class="scm-badge scm-badge-warning">Expires in {{ (int) $batch->daysToExpiry() }} days</span>

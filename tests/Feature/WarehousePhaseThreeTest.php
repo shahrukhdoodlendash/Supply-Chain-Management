@@ -440,7 +440,7 @@ it('excludes expired batches from pick suggestions', function (): void {
     $this->travel(40)->days();
 
     $batch = InventoryBatch::firstOrFail();
-    expect($batch->isExpired())->toBeTrue();
+    expect($batch->expiryDatePassed())->toBeTrue();
 
     $suggestions = app(PickSuggestionService::class)->suggest($item, $this->warehouse->id, 5, PickStrategy::Fefo);
     expect($suggestions)->toHaveCount(0);

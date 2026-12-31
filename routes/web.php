@@ -30,6 +30,7 @@ use App\Http\Controllers\Settings\SiteSettingController;
 use App\Http\Controllers\Settings\UserController;
 use App\Http\Controllers\WarehouseOps\BarcodeController;
 use App\Http\Controllers\WarehouseOps\BatchController;
+use App\Http\Controllers\WarehouseOps\ExpiredStockReportController;
 use App\Http\Controllers\WarehouseOps\GrnController;
 use App\Http\Controllers\WarehouseOps\LabelController;
 use App\Http\Controllers\WarehouseOps\LocationController;
@@ -182,6 +183,10 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         // Batches & Expiry
         Route::get('batches', [BatchController::class, 'index'])->name('batches.index');
         Route::get('batches/{batch}', [BatchController::class, 'show'])->name('batches.show');
+
+        // Expired Stock Report
+        Route::get('expired-stock', [ExpiredStockReportController::class, 'index'])->name('expired-stock.index');
+        Route::get('expired-stock/export', [ExpiredStockReportController::class, 'exportCsv'])->name('expired-stock.export');
 
         // Barcodes & Labels
         Route::get('barcodes', [BarcodeController::class, 'index'])->name('barcodes.index');

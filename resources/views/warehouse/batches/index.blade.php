@@ -73,7 +73,7 @@
                         <td class="text-end">{{ number_format((float) $b->received_quantity, 3) }}</td>
                         <td class="text-end fw-semibold">{{ number_format($qty, 3) }}</td>
                         <td>
-                            @if ($b->isExpired() && $qty > 0)<span class="scm-badge scm-badge-danger">Expired</span>
+                            @if ($b->expiryDatePassed() && $qty > 0)<span class="scm-badge scm-badge-danger">Expired</span>
                             @elseif ($days !== null && $days <= 30 && $qty > 0)<span class="scm-badge scm-badge-warning">Near expiry</span>
                             @else <span class="scm-badge scm-badge-success">Active</span> @endif
                         </td>

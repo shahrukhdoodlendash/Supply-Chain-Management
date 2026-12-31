@@ -382,8 +382,9 @@ class TransferInService
         array $data = [],
         bool $canOverride = false,
         bool $canOverReceive = false,
+        bool $canReceiveExpired = false,
     ): TransferIn {
-        return DB::transaction(function () use ($ti, $user, $data, $canOverride, $canOverReceive): TransferIn {
+        return DB::transaction(function () use ($ti, $user, $data, $canOverride, $canOverReceive, $canReceiveExpired): TransferIn {
             /** @var TransferIn $ti */
             $ti = TransferIn::query()->lockForUpdate()->findOrFail($ti->id);
 
@@ -429,6 +430,7 @@ class TransferInService
             $movementLines = [];
             $overReceiveEvents = [];
             $overrideEvents = [];
+            $expiryEvents = [];
             $postedAt = now();
 
             foreach ($ti->items as $line) {
@@ -522,9 +524,10 @@ class TransferInService
                 }
 
                 $effectiveExpiry = $batch?->expires_at ?? $line->expires_at;
+                $isExpired = $effectiveExpiry !== null && $effectiveExpiry->lt(now()->startOfDay());
 
-                if ($effectiveExpiry !== null && $effectiveExpiry->isPast() && $accepted > self::EPSILON) {
-                    $this->assertOverride($canOverride, $line, 'expired batch', $overrideEvents);
+                if ($isExpired && $accepted > self::EPSILON) {
+                    $this->assertExpiryAuthorization($canReceiveExpired, $line, $expiryEvents);
                 }
 
                 if ($wti?->batch !== null && $line->batch_number !== null && $line->batch_number !== ''
@@ -546,11 +549,14 @@ class TransferInService
 
                 // --- Ledger line for accepted quantity ---
                 if ($accepted > self::EPSILON) {
+                    // Expired stock goes to qc_hold, normal stock to on_hand.
+                    $bucket = $isExpired ? StockLedgerService::BUCKET_QC_HOLD : StockLedgerService::BUCKET_ON_HAND;
+
                     $movementLines[] = [
                         'item_id' => $line->stockedItemId(),
                         'unit_id' => $line->unit_id !== null ? (int) $line->unit_id : null,
                         'quantity' => $accepted,
-                        'bucket' => StockLedgerService::BUCKET_ON_HAND,
+                        'bucket' => $bucket,
                         'direction' => 'in',
                         'warehouse_bin_id' => $line->bin_id !== null ? (int) $line->bin_id : null,
                         'inventory_batch_id' => $batch?->id,
@@ -613,6 +619,19 @@ class TransferInService
                 $properties === [] ? null : $properties,
             );
 
+            // Log expired batch receipts separately for audit trail.
+            if ($expiryEvents !== []) {
+                $this->logger->log(
+                    'transfer_in',
+                    'verify_expired',
+                    "Verified TI {$ti->ti_number} with expired batch(es): ".$ti->items->whereIn('id', collect($expiryEvents)->pluck('line_id'))->map(fn ($line) => $line->item->sku)->implode(', ').'.',
+                    $ti,
+                    [
+                        'expired_lines' => $expiryEvents,
+                    ]
+                );
+            }
+
             return $ti->fresh('items');
         });
     }
@@ -671,10 +690,14 @@ class TransferInService
             ->where('item_id', $stockedItemId)
             ->where('warehouse_id', $ti->warehouse_id)
             ->where('batch_number', $batchNumber)
-            ->lockForUpdate()
             ->first();
 
-        if ($batch === null) {
+        if ($batch !== null) {
+            $batch = InventoryBatch::query()
+                ->whereKey($batch->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+        } else {
             try {
                 $batch = InventoryBatch::create([
                     'batch_number' => $batchNumber,
@@ -704,13 +727,58 @@ class TransferInService
             }
         }
 
-        // Fill in dates the existing batch is missing (first-known wins).
-        if (($batch->manufactured_at === null && $manufacturedAt !== null)
-            || ($batch->expires_at === null && $expiresAt !== null)) {
-            $batch->manufactured_at = $batch->manufactured_at ?? $manufacturedAt;
-            $batch->expires_at = $batch->expires_at ?? $expiresAt;
-            $batch->save();
+        // Fill in dates the existing batch is missing (first-known wins) and
+        // reject conflicting non-null dates. Audit-log successful fills.
+        $fills = [];
+        $dirty = false;
+        $incomingDates = [
+            'manufactured_at' => $manufacturedAt,
+            'expires_at' => $expiresAt,
+        ];
+
+        foreach (['manufactured_at' => 'manufacture date', 'expires_at' => 'expiry date'] as $field => $label) {
+            $incoming = $incomingDates[$field];
+
+            if ($incoming === null) {
+                continue;
+            }
+
+            $existing = $batch->{$field}?->toDateString();
+
+            if ($existing === null) {
+                $fills[$label] = ['from' => null, 'to' => $incoming];
+                $batch->{$field} = $incoming;
+                $dirty = true;
+
+                continue;
+            }
+
+            if ($existing !== $incoming) {
+                throw ValidationException::withMessages([
+                    'items' => "Batch {$batch->batch_number} already records {$label} {$existing}; this TI supplies {$incoming}. Correct the batch dates or use a different batch number.",
+                ]);
+            }
         }
+
+        if (! $dirty) {
+            $batch->increment('received_quantity', $accepted);
+
+            return $batch->fresh();
+        }
+
+        $batch->save();
+
+        $this->logger->log('inventory_batch', 'dates_filled',
+            "Filled batch {$batch->batch_number} dates from TI {$ti->ti_number}: ".collect($fills)->map(fn (array $f, string $label) => "{$label} {$f['from']} → {$f['to']}")->implode(', ').'.',
+            $batch,
+            [
+                'ti_id' => $ti->id,
+                'ti_number' => $ti->ti_number,
+                'item_id' => $stockedItemId,
+                'warehouse_id' => $ti->warehouse_id,
+                'fields' => $fills,
+            ]
+        );
 
         $batch->increment('received_quantity', $accepted);
 
@@ -738,6 +806,30 @@ class TransferInService
             'line_id' => $line->id,
             'item_id' => $line->item_id,
             'kind' => $kind,
+        ];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $expiryEvents
+     */
+    private function assertExpiryAuthorization(bool $canReceiveExpired, TransferInItem $line, array &$expiryEvents): void
+    {
+        if (! $canReceiveExpired) {
+            throw ValidationException::withMessages([
+                'items' => "Expired batch on item {$line->item->sku} requires the transfer_in.receive_expired permission.",
+            ]);
+        }
+
+        if ($line->expiry_exception_reason === null || trim($line->expiry_exception_reason) === '') {
+            throw ValidationException::withMessages([
+                'items' => "An expiry exception reason is required for the expired batch on item {$line->item->sku}.",
+            ]);
+        }
+
+        $expiryEvents[] = [
+            'line_id' => $line->id,
+            'item_id' => $line->item_id,
+            'reason' => $line->expiry_exception_reason,
         ];
     }
 

@@ -154,8 +154,14 @@ class DemandChangeController extends Controller
             'demand.warehouse:id,code,name',
             'requester:id,name',
             'reviewer:id,name',
-            'activityLogs' => fn ($q) => $q->limit(50),
         ]);
+
+        // MariaDB 10.6 cannot run constrained eager loads (window functions);
+        // fetch the latest 50 logs with a plain LIMIT instead.
+        $demandChange->setRelation(
+            'activityLogs',
+            $demandChange->activityLogs()->with('user')->limit(50)->get()
+        );
 
         if ($request->expectsJson()) {
             return response()->json($demandChange);

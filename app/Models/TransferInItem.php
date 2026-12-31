@@ -33,6 +33,7 @@ class TransferInItem extends Model
         'rejected_quantity',
         'missing_quantity',
         'discrepancy_note',
+        'expiry_exception_reason',
         'over_received',
         'over_receive_reason',
         'ledger_posted_at',

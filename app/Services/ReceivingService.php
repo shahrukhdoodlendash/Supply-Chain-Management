@@ -11,8 +11,10 @@ use App\Models\InventoryBatch;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderItem;
 use App\Models\User;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 /**
  * Goods Received Note lifecycle. Confirming a GRN posts goods_receipt
@@ -143,7 +145,7 @@ class ReceivingService
             throw ValidationException::withMessages(['status' => 'Only draft GRNs can be confirmed.']);
         }
 
-        return DB::transaction(function () use ($grn, $user, $expiryExceptionReason): GoodsReceipt {
+        return retry(3, fn (): GoodsReceipt => DB::transaction(function () use ($grn, $user, $expiryExceptionReason): GoodsReceipt {
             $movementLines = [];
             $expiredLines = [];
 
@@ -218,7 +220,7 @@ class ReceivingService
             }
 
             return $grn->fresh(['items', 'items.batch']);
-        });
+        }), 150, fn (Throwable $e): bool => $this->isDeadlock($e));
     }
 
     public function cancel(GoodsReceipt $grn, User $user, ?string $reason = null): GoodsReceipt
@@ -301,40 +303,154 @@ class ReceivingService
         }
     }
 
+    /**
+     * Resolve (or create) the warehouse batch for a confirmed receipt
+     * line, then accumulate its received quantity.
+     *
+     * Batches are unique per (item, warehouse, batch_number). Existing
+     * batches are locked for the duration of the GRN transaction;
+     * missing manufacture/expiry dates are filled from the receipt line
+     * (first-known wins) while conflicting dates reject the confirmation.
+     * Must be called inside a database transaction.
+     */
     private function createBatch(GoodsReceipt $grn, GoodsReceiptItem $item): InventoryBatch
     {
-        $existing = InventoryBatch::query()
-            ->where('goods_receipt_item_id', $item->id)
-            ->first();
-
         $batchNumber = $item->batch_number ?: 'LOT-'.str_pad((string) $item->id, 6, '0', STR_PAD_LEFT);
 
-        // Batches are unique per (item, warehouse, batch_number): a batch
-        // number already received at this warehouse resolves to the
-        // existing batch instead of creating a duplicate row.
-        $existing ??= InventoryBatch::query()
-            ->where('item_id', $item->item_id)
-            ->where('warehouse_id', $grn->warehouse_id)
-            ->where('batch_number', $batchNumber)
-            ->first();
+        $batch = $this->resolveBatch($grn, $item, $batchNumber);
 
-        if ($existing) {
-            $existing->increment('received_quantity', (float) $item->received_quantity);
+        $batch->increment('received_quantity', (float) $item->received_quantity);
 
-            return $existing->fresh();
+        return $batch->fresh();
+    }
+
+    /**
+     * Find the batch for this receipt line, creating it when the
+     * (item, warehouse, batch_number) triple is new.
+     *
+     * Existence is checked WITHOUT a locking read on purpose: a
+     * lockForUpdate on a missing row takes next-key/gap locks on the
+     * unique index, which deadlocks two concurrent first-time inserts.
+     * Instead we read consistently, insert directly, and let the unique
+     * index serialize creators — the loser catches the 23000 violation
+     * and re-reads the committed row under a record lock. Existing rows
+     * are locked by primary key so date reconciliation and the quantity
+     * increment are serialized per batch.
+     */
+    private function resolveBatch(GoodsReceipt $grn, GoodsReceiptItem $item, string $batchNumber): InventoryBatch
+    {
+        $batch = InventoryBatch::query()
+            ->where('goods_receipt_item_id', $item->id)
+            ->first()
+            ?? InventoryBatch::query()
+                ->where('item_id', $item->item_id)
+                ->where('warehouse_id', $grn->warehouse_id)
+                ->where('batch_number', $batchNumber)
+                ->first();
+
+        if ($batch !== null) {
+            $batch = InventoryBatch::query()
+                ->whereKey($batch->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+        } else {
+            try {
+                $batch = InventoryBatch::create([
+                    'batch_number' => $batchNumber,
+                    'item_id' => $item->item_id,
+                    'supplier_id' => $grn->supplier_id,
+                    'goods_receipt_item_id' => $item->id,
+                    'warehouse_id' => $grn->warehouse_id,
+                    'manufactured_at' => $item->manufactured_at,
+                    'expires_at' => $item->expires_at,
+                    'received_quantity' => 0,
+                    'status' => 'active',
+                ]);
+            } catch (QueryException $e) {
+                // A concurrent GRN created the same batch first — the
+                // unique index rejected our insert. Re-read the winner.
+                if ($e->getCode() !== '23000') {
+                    throw $e;
+                }
+
+                $batch = InventoryBatch::query()
+                    ->where('item_id', $item->item_id)
+                    ->where('warehouse_id', $grn->warehouse_id)
+                    ->where('batch_number', $batchNumber)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+            }
         }
 
-        return InventoryBatch::create([
-            'batch_number' => $batchNumber,
-            'item_id' => $item->item_id,
-            'supplier_id' => $grn->supplier_id,
-            'goods_receipt_item_id' => $item->id,
-            'warehouse_id' => $grn->warehouse_id,
-            'manufactured_at' => $item->manufactured_at,
-            'expires_at' => $item->expires_at,
-            'received_quantity' => $item->received_quantity,
-            'status' => 'active',
-        ]);
+        $this->reconcileBatchDates($grn, $item, $batch);
+
+        return $batch;
+    }
+
+    /**
+     * InnoDB deadlock detection (SQLSTATE 40001 / error 1213). The whole
+     * confirmation transaction is rolled back by InnoDB before this is
+     * seen, so retrying confirm() is safe — nothing was posted.
+     */
+    private function isDeadlock(Throwable $e): bool
+    {
+        return $e instanceof QueryException
+            && ($e->getCode() === '40001' || ($e->errorInfo[1] ?? null) === 1213);
+    }
+
+    /**
+     * Enforce batch-date integrity against an existing batch: fill dates
+     * the batch is missing, preserve matching dates, and reject the GRN
+     * confirmation when a non-null incoming date conflicts with the
+     * recorded one. Date fills are audit-logged; conflicts throw a
+     * ValidationException so the whole confirmation rolls back.
+     */
+    private function reconcileBatchDates(GoodsReceipt $grn, GoodsReceiptItem $item, InventoryBatch $batch): void
+    {
+        $fills = [];
+        $dirty = false;
+
+        foreach (['manufactured_at' => 'manufacture date', 'expires_at' => 'expiry date'] as $field => $label) {
+            $incoming = $item->{$field}?->toDateString();
+
+            if ($incoming === null) {
+                continue;
+            }
+
+            $existing = $batch->{$field}?->toDateString();
+
+            if ($existing === null) {
+                $fills[$label] = ['from' => null, 'to' => $incoming];
+                $batch->{$field} = $incoming;
+                $dirty = true;
+
+                continue;
+            }
+
+            if ($existing !== $incoming) {
+                throw ValidationException::withMessages([
+                    'items' => "Batch {$batch->batch_number} already records {$label} {$existing}; this GRN supplies {$incoming}. Correct the batch dates or use a different batch number.",
+                ]);
+            }
+        }
+
+        if (! $dirty) {
+            return;
+        }
+
+        $batch->save();
+
+        $this->logger->log('inventory_batch', 'dates_filled',
+            "Filled batch {$batch->batch_number} dates from GRN {$grn->grn_number}: ".collect($fills)->map(fn (array $f, string $label) => "{$label} {$f['from']} → {$f['to']}")->implode(', ').'.',
+            $batch,
+            [
+                'grn_id' => $grn->id,
+                'grn_number' => $grn->grn_number,
+                'item_id' => $item->item_id,
+                'warehouse_id' => $grn->warehouse_id,
+                'fields' => $fills,
+            ]
+        );
     }
 
     private function resolveStatus(GoodsReceipt $grn): GrnStatus

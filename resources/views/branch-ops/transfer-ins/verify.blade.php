@@ -50,7 +50,7 @@
                 <tbody>
                     @foreach ($ti->items as $line)
                         @php
-                            $expired = $line->expires_at && $line->expires_at->isPast();
+                            $expired = $line->expires_at && $line->expires_at->lt(now()->startOfDay());
                             $incorrectItem = $line->received_item_id && $line->received_item_id !== $line->item_id;
                             $overReceived = $line->warehouseTransferItem
                                 && (float) $line->physical_quantity > $line->warehouseTransferItem->inTransitQuantity() + 0.0001;
@@ -96,6 +96,20 @@
                                 </td>
                             </tr>
                         @endif
+                        @if ($expired && (float) $line->accepted_quantity > 0)
+                            <tr class="table-light">
+                                <td colspan="10" class="py-2">
+                                    <div class="d-flex flex-wrap align-items-center gap-2">
+                                        <span class="badge bg-danger text-white"><i class="bi bi-exclamation-triangle"></i> Expired batch on line {{ $loop->iteration }}</span>
+                                        @if ($canReceiveExpired)
+                                            <input type="text" name="expiry_exception_reasons[{{ $line->id }}]" class="form-control form-control-sm" style="max-width:420px" placeholder="Mandatory expiry exception reason…" required>
+                                        @else
+                                            <span class="text-danger small">Expired receipt requires the <code>transfer_in.receive_expired</code> permission.</span>
+                                        @endif
+                                    </div>
+                                </td>
+                            </tr>
+                        @endif
                     @endforeach
                 </tbody>
                 @php
@@ -124,11 +138,11 @@
         </div>
     </div>
 
-    @if ($expiredCount = $ti->items->filter(fn ($l) => $l->expires_at && $l->expires_at->isPast())->count())
+    @if ($expiredCount = $ti->items->filter(fn ($l) => $l->expires_at && $l->expires_at->lt(now()->startOfDay()))->count())
         <div class="alert alert-warning small">
             <i class="bi bi-exclamation-triangle"></i>
-            {{ $expiredCount }} line(s) contain expired batches. Acceptance is blocked unless the verifier holds <code>transfer_in.verify_override</code>.
-            {{ $canOverride ? '' : 'You do not have the override permission.' }}
+            {{ $expiredCount }} line(s) contain expired batches. Acceptance is blocked unless the verifier holds <code>transfer_in.receive_expired</code> and provides an expiry exception reason.
+            {{ $canReceiveExpired ? '' : 'You do not have the receive_expired permission.' }}
         </div>
     @endif
     @if ($ti->items->contains(fn ($l) => $l->received_item_id && $l->received_item_id !== $l->item_id))

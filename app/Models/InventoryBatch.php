@@ -106,11 +106,6 @@ class InventoryBatch extends Model
         return $this->hasMany(StockBalance::class);
     }
 
-    public function isExpired(): bool
-    {
-        return $this->expires_at !== null && $this->expires_at->isPast();
-    }
-
     /**
      * Whether the expiry date has fully passed. The expiry date itself is
      * the last valid day, matching the StockLedgerService availability

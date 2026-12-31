@@ -169,6 +169,9 @@
                     @can('batches.view')
                         <a href="{{ route('warehouse.batches.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.batches.*') ? 'active' : '' }}">Batches &amp; Expiry</a>
                     @endcan
+                    @can('stock.view')
+                        <a href="{{ route('warehouse.expired-stock.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.expired-stock.*') ? 'active' : '' }}">Expired Stock Report</a>
+                    @endcan
                     @can('barcode.manage')
                         <a href="{{ route('warehouse.barcodes.index') }}" class="scm-nav-link {{ request()->routeIs('warehouse.barcodes.*') ? 'active' : '' }}">Barcode Links</a>
                     @endcan

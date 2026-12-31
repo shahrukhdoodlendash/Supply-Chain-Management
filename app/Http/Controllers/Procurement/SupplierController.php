@@ -92,10 +92,16 @@ class SupplierController extends Controller
             'assignments.category',
             'supplierItems.item.unit',
             'supplierItems.currency',
-            'purchaseOrders' => fn ($q) => $q->latest()->limit(20),
             'creator',
             'updater',
         ]);
+
+        // MariaDB 10.6 cannot run constrained eager loads (window functions);
+        // fetch the latest 20 POs with a plain LIMIT instead.
+        $supplier->setRelation(
+            'purchaseOrders',
+            $supplier->purchaseOrders()->with(['warehouse', 'currency'])->latest()->limit(20)->get()
+        );
 
         return view('procurement.suppliers.show', compact('supplier'));
     }
